@@ -1,200 +1,47 @@
 "use client";
 
-import { useRef, useEffect, useEffectEvent, useState, useMemo } from "react";
+import "@/lib/silenceThreeClockWarning";
+import { useRef, useEffect, useEffectEvent, useState, useMemo, type ReactNode } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, useGLTF, Stats, PerformanceMonitor } from "@react-three/drei";
-import { EffectComposer, Bloom } from "@react-three/postprocessing";
+import { EffectComposer, Bloom, SMAA } from "@react-three/postprocessing";
 import * as THREE from "three";
+import { FLY_TUNE } from "./FlyTune";
+import { mapNav as mapNavBus } from "@/lib/map-nav";
+import { attachTrackpadOrbit } from "@/lib/trackpad-orbit";
 import CityScene from "./CityScene";
 import type { FocusInfo } from "./CityScene";
 import type { LiveSession } from "@/lib/useCodingPresence";
-import type { CityBuilding, CityPlaza, CityDecoration, CityRiver, CityBridge } from "@/lib/github";
+import type { CityBuilding, CityPlaza, CityDecoration, CityRiver, CityBridge, SFRenderMap } from "@/lib/github";
 import { seededRandom } from "@/lib/github";
+import SFMapLayers from "./SFMapLayers";
 import SkyAds from "./SkyAds";
 import BuildingAds from "./BuildingAds";
 import type { SkyAd } from "@/lib/skyAds";
 import RaidSequence3D, { VehicleMesh } from "./RaidSequence3D";
 import type { RaidPhase } from "@/lib/useRaidSequence";
 import type { RaidExecuteResponse } from "@/lib/raid";
-import FounderSpire from "./FounderSpire";
+import { SF_PLAZA_SCALE, plazaCenterWorld } from "@/lib/sponsors/sfPlaza";
+import { IntroColdOpen, HOME_CAM, coldOpen } from "./IntroColdOpen";
+import { sunPosition, samplePalette, skyState } from "@/lib/sky";
 import WhiteRabbit from "./WhiteRabbit";
 import CelebrationEffect from "./CelebrationEffect";
 import ComparePath from "./ComparePath";
+import CompareCinematic from "./CompareCinematic";
+import CompareSplitScreen from "./CompareSplitScreen";
+import LocalizedFireworks from "./LocalizedFireworks";
 import WallpaperParallax from "./WallpaperParallax";
 import ThemeSkyFX from "./ThemeSkyFX";
+import RemotePilots from "./RemotePilots";
+import type { RemotePilot, ActiveProjectile, SelfPvpState, PendingRespawn } from "@/lib/useFlyPresence";
+import ProjectileSwarm from "./ProjectileSwarm";
+import BossPreview, { type BossVariant, type Phase as BossPhase } from "./BossPreview";
+import BossEvent from "./BossEvent";
+import { THEMES, CityExposure, ThemeLights } from "./city/theme";
+import { StreetLamp, ParkBench, Fountain, InstancedDecorations, _dBox, _dPlane } from "./city/decorations";
 
-// ─── Theme Definitions ───────────────────────────────────────
-
-export const THEME_NAMES = [
-  "Midnight",
-  "Sunset",
-  "Neon",
-  "Emerald",
-] as const;
-
-export interface BuildingColors {
-  windowLit: string[];
-  windowOff: string;
-  face: string;
-  roof: string;
-  accent: string;
-}
-
-interface CityTheme {
-  sky: [number, string][];
-  fogColor: string;
-  fogNear: number;
-  fogFar: number;
-  ambientColor: string;
-  ambientIntensity: number;
-  sunColor: string;
-  sunIntensity: number;
-  sunPos: [number, number, number];
-  fillColor: string;
-  fillIntensity: number;
-  fillPos: [number, number, number];
-  hemiSky: string;
-  hemiGround: string;
-  hemiIntensity: number;
-  groundColor: string;
-  grid1: string;
-  grid2: string;
-  roadMarkingColor: string;
-  sidewalkColor: string;
-  building: BuildingColors;
-  waterColor: string;
-  waterEmissive: string;
-  dockColor: string;
-}
-
-const THEMES: CityTheme[] = [
-  // 0 – Midnight
-  {
-    sky: [
-      [0, "#000206"], [0.15, "#020814"], [0.30, "#061428"], [0.45, "#0c2040"],
-      [0.55, "#102850"], [0.65, "#0c2040"], [0.80, "#061020"], [1, "#020608"],
-    ],
-    fogColor: "#0a1428", fogNear: 400, fogFar: 2500,
-    ambientColor: "#4060b0", ambientIntensity: 0.55,
-    sunColor: "#7090d0", sunIntensity: 0.75, sunPos: [300, 120, -200],
-    fillColor: "#304080", fillIntensity: 0.3, fillPos: [-200, 60, 200],
-    hemiSky: "#5080a0", hemiGround: "#202830", hemiIntensity: 0.5,
-    groundColor: "#242c38", grid1: "#344050", grid2: "#2c3848",
-    roadMarkingColor: "#8090a0",
-    sidewalkColor: "#484c58",
-    building: {
-      windowLit: ["#a0c0f0", "#80a0e0", "#6080c8", "#c0d8f8", "#e0e8ff"],
-      windowOff: "#0c0e18", face: "#101828", roof: "#2a3858",
-      accent: "#6090e0",
-    },
-    waterColor: "#0a1830", waterEmissive: "#0a2050", dockColor: "#3a2818",
-  },
-  // 1 – Sunset
-  {
-    sky: [
-      [0, "#0c0614"], [0.15, "#1c0e30"], [0.28, "#3a1850"], [0.38, "#6a3060"],
-      [0.46, "#a05068"], [0.52, "#d07060"], [0.57, "#e89060"], [0.62, "#f0b070"],
-      [0.68, "#f0c888"], [0.75, "#c08060"], [0.85, "#603030"], [1, "#180c10"],
-    ],
-    fogColor: "#80405a", fogNear: 400, fogFar: 2500,
-    ambientColor: "#e0a080", ambientIntensity: 0.7,
-    sunColor: "#f0b070", sunIntensity: 1.0, sunPos: [400, 120, -300],
-    fillColor: "#6050a0", fillIntensity: 0.35, fillPos: [-200, 80, 200],
-    hemiSky: "#d09080", hemiGround: "#4a2828", hemiIntensity: 0.55,
-    groundColor: "#3a3038", grid1: "#504048", grid2: "#443838",
-    roadMarkingColor: "#d0a840",
-    sidewalkColor: "#585058",
-    building: {
-      windowLit: ["#f8d880", "#f0b860", "#e89840", "#d07830", "#f0c060"],
-      windowOff: "#1a1018", face: "#281828", roof: "#604050",
-      accent: "#c8e64a",
-    },
-    waterColor: "#1a2040", waterEmissive: "#102060", dockColor: "#4a3020",
-  },
-  // 2 – Neon
-  {
-    sky: [
-      [0, "#06001a"], [0.15, "#100028"], [0.30, "#200440"], [0.42, "#380650"],
-      [0.52, "#500860"], [0.60, "#380648"], [0.75, "#180230"], [0.90, "#0c0118"],
-      [1, "#06000c"],
-    ],
-    fogColor: "#1a0830", fogNear: 400, fogFar: 2500,
-    ambientColor: "#8040c0", ambientIntensity: 0.6,
-    sunColor: "#c050e0", sunIntensity: 0.85, sunPos: [300, 100, -200],
-    fillColor: "#00c0d0", fillIntensity: 0.4, fillPos: [-250, 60, 200],
-    hemiSky: "#9040d0", hemiGround: "#201028", hemiIntensity: 0.5,
-    groundColor: "#2c2038", grid1: "#3c2c50", grid2: "#342440",
-    roadMarkingColor: "#c060e0",
-    sidewalkColor: "#484058",
-    building: {
-      windowLit: ["#ff40c0", "#c040ff", "#00e0ff", "#40ff80", "#ff8040"],
-      windowOff: "#0a0814", face: "#180830", roof: "#3c1858",
-      accent: "#e040c0",
-    },
-    waterColor: "#0c0830", waterEmissive: "#1008a0", dockColor: "#2a1838",
-  },
-  // 3 – Emerald
-  {
-    sky: [
-      [0, "#000804"], [0.15, "#001408"], [0.30, "#002810"], [0.42, "#003c1c"],
-      [0.52, "#004828"], [0.60, "#003820"], [0.75, "#002014"], [0.90, "#001008"],
-      [1, "#000604"],
-    ],
-    fogColor: "#0a2014", fogNear: 400, fogFar: 2500,
-    ambientColor: "#40a060", ambientIntensity: 0.55,
-    sunColor: "#70d090", sunIntensity: 0.75, sunPos: [300, 100, -250],
-    fillColor: "#20a080", fillIntensity: 0.35, fillPos: [-200, 60, 200],
-    hemiSky: "#50b068", hemiGround: "#183020", hemiIntensity: 0.5,
-    groundColor: "#1e3020", grid1: "#2c4838", grid2: "#243828",
-    roadMarkingColor: "#60c080",
-    sidewalkColor: "#404848",
-    building: {
-      windowLit: ["#0e4429", "#006d32", "#26a641", "#39d353", "#c8e64a"],
-      windowOff: "#060e08", face: "#0c1810", roof: "#1e4028",
-      accent: "#f0c060",
-    },
-    waterColor: "#082018", waterEmissive: "#0a3020", dockColor: "#3a2818",
-  },
-];
-
-// ─── Sky Dome ────────────────────────────────────────────────
-
-function SkyDome({ stops }: { stops: [number, string][] }) {
-  const meshRef = useRef<THREE.Mesh>(null);
-  const mat = useMemo(() => {
-    const c = document.createElement("canvas");
-    c.width = 4;
-    c.height = 512;
-    const ctx = c.getContext("2d")!;
-    const g = ctx.createLinearGradient(0, 0, 0, 512);
-    for (const [stop, color] of stops) g.addColorStop(stop, color);
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 4, 512);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false });
-  }, [stops]);
-
-  // Keep sky dome centered on camera so it always surrounds the viewer
-  useFrame(({ camera }) => {
-    if (meshRef.current) {
-      meshRef.current.position.copy(camera.position);
-    }
-  });
-
-  useEffect(() => {
-    return () => {
-      mat.map?.dispose();
-      mat.dispose();
-    };
-  }, [mat]);
-
-  return (
-    <mesh ref={meshRef} material={mat} renderOrder={-1}>
-      <sphereGeometry args={[3500, 32, 48]} />
-    </mesh>
-  );
-}
+export { THEME_NAMES } from "./city/theme";
+export type { BuildingColors } from "./city/theme";
 
 // ─── Paper Plane (GLB model) ─────────────────────────────────
 
@@ -214,38 +61,48 @@ useGLTF.preload("/models/paper-plane.glb");
 
 const INTRO_DURATION = 14; // seconds
 
-// Founder building sits at roughly (146, h, -66) in the first block.
-// Camera target: founder building top.
-const FOUNDER_X = 146;
-const FOUNDER_Z = -66;
-const TARGET_X = FOUNDER_X;
-const TARGET_Z = FOUNDER_Z;
-const TARGET_Y = 450;
+// Without the SF map the plaza (Founder Spire + town monument) is centred on
+// the world origin. Default camera target: plaza centre, mid-height.
+const TARGET_X = 0;
+const TARGET_Z = 0;
+const TARGET_Y = 270;
 
-// Arc sweep: camera arcs ~180° around the city
-// Far left in fog -> descends through buildings -> rises to wide panorama centered on founder
+// Mirror of original arc but from -Z side (front of city).
+// X is negated so screen-left→right matches the original.
+// Starts far-left (X+), sweeps right (X-), ends at orbit.
+const INTRO_TOP_Y = 540;
 const INTRO_WAYPOINTS: [number, number, number][] = [
-  [-1600, 800, 1800],   // WP0: Far, high, left - city hidden in fog
-  [-1000, 700, 1300],   // WP1: Descending, silhouette appears
-  [-600, 600, 900],    // WP2: Ad plane level, buildings becoming clear
-  [-200, 550, 650],    // WP3: Skirting the city edge
-  [200, 600, 600],    // WP4: Crossing over
-  [500, 700, 700],    // WP5: Rising, pulling back
-  [700, 800, 900],    // WP6: Dramatic pullback
-  [800, 850, 1000],   // WP7: Final orbit position (wide panorama)
+  [1600, 650, -1800],   // WP0: Far, screen-left - in fog
+  [1000, 640, -1300],   // WP1: Silhouette appears
+  [600, 630, -900],    // WP2: Buildings becoming clear
+  [200, 620, -700],    // WP3: Skirting the city edge
+  [-200, 620, -720],   // WP4: Crossing over (level)
+  [-500, 650, -780],   // WP5: Gently rising
+  [-700, 730, -900],   // WP6: Rising further
+  [-800, 850, -1000],   // WP7: Final orbit position (wide panorama)
 ];
 
-// Look targets smoothly converge toward the founder building top
+// Look targets: gradual convergence from the city toward the plaza centre
+// (the town monument), no sudden jumps. Each entry is [fx, y, fz]: the X/Z
+// fraction of the way from the WP0 look point to the target, and a height.
+const INTRO_LOOK_START: [number, number] = [50, -50];
 const INTRO_LOOK_TARGETS: [number, number, number][] = [
-  [100, 300, -200],      // WP0: Toward distant city, already high
-  [TARGET_X, 380, TARGET_Z],  // WP1: Rising toward founder top
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP2: Locking on
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP3: Holding
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP4: Holding
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP5: Holding
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP6: Holding
-  [TARGET_X, TARGET_Y, TARGET_Z],  // WP7: Final look target
+  [0, 350, 0],               // WP0: Toward city center
+  [0.4, 380, 0.2],           // WP1: Easing toward the plaza
+  [0.6, 410, 0.4],           // WP2: Converging
+  [0.8, 450, 0.7],           // WP3: Getting closer
+  [1, 500, 1],               // WP4: Almost there
+  [1, INTRO_TOP_Y, 1],       // WP5: Locking on
+  [1, INTRO_TOP_Y, 1],       // WP6: Holding
+  [1, 450, 1],               // WP7: Gently easing down to orbit height
 ];
+
+function introLookPoint(i: number, target: [number, number], lookScale: number): THREE.Vector3 {
+  const [fx, y, fz] = INTRO_LOOK_TARGETS[i];
+  const sx = INTRO_LOOK_START[0] * lookScale;
+  const sz = INTRO_LOOK_START[1] * lookScale;
+  return new THREE.Vector3(sx + (target[0] - sx) * fx, y * lookScale, sz + (target[1] - sz) * fz);
+}
 
 // Smootherstep (Perlin): zero velocity AND zero acceleration at both ends
 function introEase(t: number): number {
@@ -257,7 +114,7 @@ function introEase(t: number): number {
 const _introPos = new THREE.Vector3();
 const _introLook = new THREE.Vector3();
 
-function IntroFlyover({ onEnd }: { onEnd: () => void }) {
+function IntroFlyover({ onEnd, lookScale = 1, target }: { onEnd: () => void; lookScale?: number; target: [number, number] }) {
   const { camera } = useThree();
   const elapsed = useRef(0);
   const ended = useRef(false);
@@ -265,24 +122,28 @@ function IntroFlyover({ onEnd }: { onEnd: () => void }) {
   // Build CatmullRom curves once; centripetal = no cusps on uneven spacing
   const { posCurve, lookCurve } = useMemo(() => {
     const posPoints = INTRO_WAYPOINTS.map(([x, y, z]) => new THREE.Vector3(x, y, z));
-    const lookPoints = INTRO_LOOK_TARGETS.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+    // lookScale lets SF (where the plaza is scaled down) aim lower.
+    const lookPoints = INTRO_LOOK_TARGETS.map((_, i) => introLookPoint(i, target, lookScale));
     const posCurve = new THREE.CatmullRomCurve3(posPoints, false, 'centripetal');
     const lookCurve = new THREE.CatmullRomCurve3(lookPoints, false, 'centripetal');
     // Pre-compute arc-length tables so getPointAt() doesn't stutter on first call
     posCurve.getLength();
     lookCurve.getLength();
     return { posCurve, lookCurve };
-  }, []);
+  }, [lookScale, target]);
 
   useEffect(() => {
     camera.position.set(...INTRO_WAYPOINTS[0]);
-    camera.lookAt(...INTRO_LOOK_TARGETS[0]);
-  }, [camera]);
+    camera.lookAt(introLookPoint(0, target, lookScale));
+  }, [camera, lookScale, target]);
 
   useFrame((_, delta) => {
     if (ended.current) return;
     elapsed.current += delta;
 
+    // The overlay (bars + lines) follows this clock too.
+    coldOpen.active = true;
+    coldOpen.t = elapsed.current;
     const rawT = Math.min(elapsed.current / INTRO_DURATION, 1);
     const t = introEase(rawT);
 
@@ -295,6 +156,7 @@ function IntroFlyover({ onEnd }: { onEnd: () => void }) {
 
     if (elapsed.current >= INTRO_DURATION && !ended.current) {
       ended.current = true;
+      coldOpen.active = false;
       onEnd();
     }
   });
@@ -364,10 +226,16 @@ function RabbitFlyover({
     [plazaX, plazaZ]
   );
 
+  // Seed the camera from the curve's own start (WP0) so frame 0 matches
+  // frame 1 exactly. Previously this hardcoded the mirror corner
+  // (-800,700,-1000) while the curve began at (800,700,1000), so the very
+  // first frame teleported the camera across the city — the "buggy" jump.
   useEffect(() => {
-    camera.position.set(800, 700, 1000);
-    camera.lookAt(0, 200, 0);
-  }, [camera]);
+    posCurve.getPointAt(0, _rabbitPos);
+    lookCurve.getPointAt(0, _rabbitLook);
+    camera.position.copy(_rabbitPos);
+    camera.lookAt(_rabbitLook);
+  }, [camera, posCurve, lookCurve]);
 
   useFrame((_, delta) => {
     if (ended.current) return;
@@ -391,6 +259,12 @@ function RabbitFlyover({
   return null;
 }
 
+// Explore camera limits: tilt up to ~86° close up, flattening to ~20° from
+// high up; once the player takes the camera, nothing auto-rotates it again.
+const MAX_TILT = Math.PI / 2.1;
+const MIN_TILT_FAR = 0.35;
+const mapNav = { userMoved: false };
+
 // ─── Camera Focus (controls OrbitControls target) ───────────
 
 function CameraFocus({
@@ -398,11 +272,13 @@ function CameraFocus({
   focusedBuilding,
   focusedBuildingB,
   controlsRef,
+  focusPosition,
 }: {
   buildings: CityBuilding[];
   focusedBuilding: string | null;
   focusedBuildingB?: string | null;
   controlsRef: React.RefObject<any>;
+  focusPosition?: [number, number, number] | null;
 }) {
   const { camera } = useThree();
   const startPos = useRef(new THREE.Vector3());
@@ -417,13 +293,14 @@ function CameraFocus({
   buildingsRef.current = buildings;
 
   useEffect(() => {
-    if (!focusedBuilding) {
-      // Re-enable auto-rotate when focus is cleared
-      if (controlsRef.current) {
+    if (!focusedBuilding && !focusPosition) {
+      // Re-enable auto-rotate when focus is cleared (unless the player has taken the camera)
+      if (controlsRef.current && !mapNav.userMoved) {
         controlsRef.current.autoRotate = true;
       }
       return;
     }
+    if (!focusedBuilding) return; // focusPosition is handled by its own useEffect
 
     const bA = buildingsRef.current.find(
       (b) => b.login.toLowerCase() === focusedBuilding.toLowerCase()
@@ -478,17 +355,22 @@ function CameraFocus({
       // and pull camera further back to show more of the building
       const isMobile = window.innerWidth < 640;
       const mobileOffset = isMobile ? 60 : 0;
-      const dist = isMobile ? 250 : 80;
-      const camHeight = isMobile ? 160 : 60;
+      const dist = isMobile ? 300 : 180;
+      const camHeight = isMobile ? 200 : 120;
+
+      // Camera goes to the outside of the building (away from center) so it looks
+      // at the front face without other buildings blocking the view
+      const bx = bA.position[0], bz = bA.position[2];
+      const bLen = Math.sqrt(bx * bx + bz * bz) || 1;
       endPos.current.set(
-        bA.position[0] + dist,
+        bx + (bx / bLen) * dist,
         bA.height + camHeight,
-        bA.position[2] + dist
+        bz + (bz / bLen) * dist
       );
       endLook.current.set(
-        bA.position[0],
+        bx,
         Math.max(0, bA.height + 15 - mobileOffset),
-        bA.position[2]
+        bz
       );
     }
 
@@ -500,6 +382,36 @@ function CameraFocus({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedBuilding, focusedBuildingB, camera, controlsRef]);
+
+  // Focus on a fixed position (sponsored landmarks)
+  useEffect(() => {
+    if (!focusPosition || focusedBuilding) return;
+
+    startPos.current.copy(camera.position);
+    if (controlsRef.current) {
+      startLook.current.copy(controlsRef.current.target);
+    }
+
+    const [px, py, pz] = focusPosition;
+    const isMobile = window.innerWidth < 640;
+    const dist = isMobile ? 400 : 280;
+    const camH = isMobile ? 300 : 220;
+    const mobileOffset = isMobile ? 60 : 0;
+
+    // Position camera OUTSIDE the building looking INWARD (toward center)
+    // so the front face (with text) is visible
+    const len = Math.sqrt(px * px + pz * pz) || 1;
+    endPos.current.set(px + (px / len) * dist, py + camH, pz + (pz / len) * dist);
+    endLook.current.set(px, Math.max(0, py - mobileOffset), pz);
+
+    progress.current = 0;
+    active.current = true;
+
+    if (controlsRef.current) {
+      controlsRef.current.autoRotate = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusPosition, camera, controlsRef]);
 
   useFrame((_, delta) => {
     if (!active.current || progress.current >= 1) return;
@@ -527,10 +439,26 @@ function CameraFocus({
 // ─── Mouse-Driven Flight ─────────────────────────────────────
 
 const DEFAULT_FLY_SPEED = 55;
-const MIN_FLY_SPEED = 30;
-const MAX_FLY_SPEED = 200;
+// Throttle model (War Thunder, Flight Simulator, GTA planes): the scroll wheel
+// moves the throttle and the speed stays where you leave it, from a hover (0)
+// up to cruise x FLY_TUNE.boost; Shift boosts and Alt/Q brakes on top while
+// held. Wheel changes are proportional so they feel the same slow or fast.
+const HOVER_BELOW = 8; // under this, lowering the throttle settles into a hover
 const MIN_ALT = 25;
 const MAX_ALT = 900;
+// Boost, easing, camera arm and lens live in FLY_TUNE (FlyTune.tsx, ?tune=1).
+// Speed reads through the lens, not the camera distance: the field of view
+// widens with speed (arcade flight / racing convention) plus a slight shake.
+const BASE_FOV = 55;
+// Projectile speed every client uses (ProjectileSwarm, BossEvent, BossMinions).
+const PROJECTILE_BASE_SPEED = 1200;
+// Sky coins spawn within this distance of downtown.
+const COIN_RADIUS = 8000;
+
+function smoothstep(a: number, b: number, v: number): number {
+  const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
 const TURN_RATE = 2.0;
 const CLIMB_RATE = 55;
 const MAX_BANK = 0.55;
@@ -549,13 +477,10 @@ function deadzoneCurve(v: number): number {
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
-const _camOffset = new THREE.Vector3();
-const _idealCamPos = new THREE.Vector3();
-const _idealLook = new THREE.Vector3();
 const _blendedPos = new THREE.Vector3();
 const _yAxis = new THREE.Vector3(0, 1, 0);
 
-function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = false, startPaused = false, vehicleType = "airplane", posRef, cityRadius = 3500 }: { onExit: () => void; onHud: (s: number, a: number, x: number, z: number, yaw: number) => void; onPause: (paused: boolean) => void; pauseSignal?: number; hasOverlay?: boolean; startPaused?: boolean; vehicleType?: string; posRef?: React.MutableRefObject<THREE.Vector3>; cityRadius?: number }) {
+function VehicleFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = false, startPaused = false, vehicleType = "airplane", posRef, cityRadius = 3500, isMobile = false, onJoystickState, boostActive = false, brakeActive = false, onFlyMove, onShoot, canShoot = false, pendingRespawnRef, selfStateRef }: { onExit: () => void; onHud: (s: number, a: number, x: number, z: number, yaw: number) => void; onPause: (paused: boolean) => void; pauseSignal?: number; hasOverlay?: boolean; startPaused?: boolean; vehicleType?: string; posRef?: React.MutableRefObject<THREE.Vector3>; cityRadius?: number; isMobile?: boolean; onJoystickState?: (state: { baseX: number; baseY: number; dx: number; dy: number } | null) => void; boostActive?: boolean; brakeActive?: boolean; onFlyMove?: (x: number, y: number, z: number, yaw: number, bank: number) => void; onShoot?: (x: number, y: number, z: number, dirX: number, dirY: number, dirZ: number) => void; canShoot?: boolean; pendingRespawnRef?: React.MutableRefObject<PendingRespawn | null>; selfStateRef?: React.MutableRefObject<SelfPvpState> }) {
   const { camera } = useThree();
   const ref = useRef<THREE.Group>(null);
   const orbitRef = useRef<any>(null);
@@ -572,10 +497,25 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
   const flySpeed = useRef(DEFAULT_FLY_SPEED);
   const bank = useRef(0);
   const pitch = useRef(0);
+  const curSpeed = useRef(DEFAULT_FLY_SPEED);
+  const yawRate = useRef(0);
+  const climbRate = useRef(0);
+  const camYaw = useRef<number | null>(null);
+  const camY = useRef<number | null>(null);
+  // The boost widens the lens; leaving flight hands the camera back at its base field of view.
+  useEffect(() => () => {
+    const persp = camera as THREE.PerspectiveCamera;
+    persp.fov = BASE_FOV;
+    persp.updateProjectionMatrix();
+  }, [camera]);
 
   // Camera smoothing
   const camPos = useRef(new THREE.Vector3(0, 140, 450));
   const camLook = useRef(new THREE.Vector3(0, 120, 400));
+
+  // Last applied respawn timestamp — used to detect a NEW respawn signal
+  // from the PartyKit server and teleport the local vehicle accordingly.
+  const lastAppliedRespawnAt = useRef(0);
 
   // Transition state
   const transitionProgress = useRef(1);
@@ -605,13 +545,13 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
     const initialYaw = Math.atan2(-camDir.x, -camDir.z);
     yaw.current = initialYaw;
 
-    // Place airplane ahead of camera in the look direction
+    // Place vehicle ahead of camera in the look direction
     const startPos = camera.position.clone();
     // Clamp altitude to flight range
     startPos.y = Math.max(MIN_ALT, Math.min(MAX_ALT, startPos.y));
     pos.current.copy(startPos);
 
-    // Camera follow position: behind and above the airplane
+    // Camera follow position: behind and above the vehicle
     const behindOffset = new THREE.Vector3(
       Math.sin(initialYaw) * 50,
       20,
@@ -625,7 +565,12 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
     if (startPaused) onPause(true);
   }, [camera]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Mouse tracking for flight steering
+  // Touch joystick refs
+  const joystickTouch = useRef<{ id: number; startX: number; startY: number } | null>(null);
+  const pendingTouch = useRef<{ dx: number; dy: number } | null>(null);
+  const JOYSTICK_MAX_RADIUS = 60;
+
+  // Mouse + touch tracking for flight steering
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!paused.current) {
@@ -633,18 +578,81 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
         mouse.current.y = -((e.clientY / window.innerHeight) * 2 - 1);
       }
     };
+    // Scroll wheel is the throttle: each notch (deltaY ~100) scales speed by
+    // ~1.35, so cruise to top speed is ~10 notches; scrolling down past
+    // HOVER_BELOW settles into a hover.
     const onWheel = (e: WheelEvent) => {
-      if (!paused.current) {
-        flySpeed.current = Math.max(MIN_FLY_SPEED, Math.min(MAX_FLY_SPEED, flySpeed.current - e.deltaY * 0.05));
+      if (paused.current) return;
+      if ((e.target as HTMLElement | null)?.closest?.("button, a, input, [data-ui]")) return;
+      const maxSpeed = DEFAULT_FLY_SPEED * FLY_TUNE.boost;
+      const factor = Math.exp(-e.deltaY * FLY_TUNE.wheelStep / 100);
+      if (factor > 1) flySpeed.current = Math.min(maxSpeed, Math.max(HOVER_BELOW, flySpeed.current) * factor);
+      else flySpeed.current = flySpeed.current * factor < HOVER_BELOW ? 0 : flySpeed.current * factor;
+    };
+
+    // Touch handlers for mobile joystick
+    const onTouchStart = (e: TouchEvent) => {
+      if (paused.current || joystickTouch.current) return;
+      const t = e.changedTouches[0];
+      joystickTouch.current = { id: t.identifier, startX: t.clientX, startY: t.clientY };
+      onJoystickState?.({ baseX: t.clientX, baseY: t.clientY, dx: 0, dy: 0 });
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!joystickTouch.current || paused.current) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier !== joystickTouch.current.id) continue;
+        const rawDx = t.clientX - joystickTouch.current.startX;
+        const rawDy = t.clientY - joystickTouch.current.startY;
+        // Follow behavior: recenter when finger exceeds radius
+        const dist = Math.sqrt(rawDx ** 2 + rawDy ** 2);
+        if (dist > JOYSTICK_MAX_RADIUS) {
+          const angle = Math.atan2(rawDy, rawDx);
+          joystickTouch.current.startX = t.clientX - Math.cos(angle) * JOYSTICK_MAX_RADIUS;
+          joystickTouch.current.startY = t.clientY - Math.sin(angle) * JOYSTICK_MAX_RADIUS;
+        }
+        const dx = t.clientX - joystickTouch.current.startX;
+        const dy = t.clientY - joystickTouch.current.startY;
+        pendingTouch.current = { dx, dy };
+        onJoystickState?.({ baseX: joystickTouch.current.startX, baseY: joystickTouch.current.startY, dx, dy });
       }
     };
+    const onTouchEnd = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (joystickTouch.current?.id === e.changedTouches[i].identifier) {
+          joystickTouch.current = null;
+          pendingTouch.current = null;
+          mouse.current.x = 0;
+          mouse.current.y = 0;
+          onJoystickState?.(null);
+        }
+      }
+    };
+
     window.addEventListener("mousemove", onMove);
     window.addEventListener("wheel", onWheel, { passive: true });
+
+    // Touch: start on canvas element, move/end on window to catch finger leaving canvas
+    const canvas = document.querySelector("canvas");
+    if (isMobile && canvas) {
+      canvas.style.touchAction = "none";
+      canvas.addEventListener("touchstart", onTouchStart, { passive: true });
+      window.addEventListener("touchmove", onTouchMove, { passive: true });
+      window.addEventListener("touchend", onTouchEnd, { passive: true });
+      window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    }
+
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("wheel", onWheel);
+      if (canvas) {
+        canvas.removeEventListener("touchstart", onTouchStart);
+      }
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, []);
+  }, [isMobile]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // External pause (triggered by parent, e.g. building click)
   const prevSignal = useRef(pauseSignal);
@@ -713,10 +721,13 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
       onPause(false);
     };
 
-    const FLIGHT_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight"]);
+    const FLIGHT_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight"]);
 
     const down = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       keys.current[e.code] = true;
+      // Alt lowers the throttle; on Windows its default would focus the browser menu.
+      if (e.code === "AltLeft" || e.code === "AltRight") e.preventDefault();
       if (e.code === "Escape") {
         if (!paused.current) {
           // Flying → pause
@@ -750,6 +761,97 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
       window.removeEventListener("keyup", up);
     };
   }, [camera, onExit, onPause]);
+
+  // ─── PvP shoot input (mouse click + F key, autofire while held) ─
+  // canShoot is read through a ref so toggling it never tears down the
+  // listeners (that was making the gun "stop firing" after pause/resume).
+  const canShootRef = useRef(canShoot);
+  canShootRef.current = canShoot;
+  const onShootRef = useRef(onShoot);
+  onShootRef.current = onShoot;
+  useEffect(() => {
+    const SHOT_COOLDOWN_MS = 150; // ~6.6 shots/sec; server caps at 7/s
+    const lastShotRef = { current: 0 };
+    let mouseDown = false;
+    let keyDown = false;
+    let intervalId: number | null = null;
+
+    const fire = () => {
+      if (paused.current) return;
+      if (!canShootRef.current) return;
+      const handler = onShootRef.current;
+      if (!handler) return;
+      const now = Date.now();
+      if (now - lastShotRef.current < SHOT_COOLDOWN_MS) return;
+      lastShotRef.current = now;
+      const cosP = Math.cos(pitch.current);
+      const dirX = -Math.sin(yaw.current) * cosP;
+      const dirY = Math.sin(pitch.current);
+      const dirZ = -Math.cos(yaw.current) * cosP;
+      const spawnX = pos.current.x + dirX * 30;
+      const spawnY = pos.current.y + dirY * 30;
+      const spawnZ = pos.current.z + dirZ * 30;
+      // Shots inherit the plane's speed: every client moves a projectile at
+      // dir * 1200 u/s, so scaling dir adds the plane's velocity and a shot
+      // fired at boost speed still leaves ahead of the nose.
+      const inherit = 1 + curSpeed.current / PROJECTILE_BASE_SPEED;
+      handler(spawnX, spawnY, spawnZ, dirX * inherit, dirY * inherit, dirZ * inherit);
+    };
+
+    const startAutofire = () => {
+      fire(); // immediate first shot
+      if (intervalId !== null) return;
+      intervalId = window.setInterval(() => {
+        if (!mouseDown && !keyDown) {
+          if (intervalId !== null) {
+            clearInterval(intervalId);
+            intervalId = null;
+          }
+          return;
+        }
+        fire();
+      }, SHOT_COOLDOWN_MS);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (t && t.closest("button, a, input, [data-ui]")) return;
+      if (e.button !== 0) return;
+      mouseDown = true;
+      startAutofire();
+    };
+    const onMouseUp = () => {
+      mouseDown = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "KeyF") return;
+      if (e.repeat) return; // ignore native key-repeat, our interval drives autofire
+      keyDown = true;
+      startAutofire();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "KeyF") keyDown = false;
+    };
+    // If the window loses focus, stop holding so we don't autofire forever.
+    const onBlur = () => {
+      mouseDown = false;
+      keyDown = false;
+    };
+
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      if (intervalId !== null) clearInterval(intervalId);
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -786,6 +888,14 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
     }
 
     // ── FLIGHT MODE ──
+    // Consume pending touch input (mobile joystick -> mouse)
+    if (pendingTouch.current) {
+      const { dx, dy } = pendingTouch.current;
+      mouse.current.x = Math.max(-1, Math.min(1, dx / JOYSTICK_MAX_RADIUS));
+      mouse.current.y = Math.max(-1, Math.min(1, -dy / JOYSTICK_MAX_RADIUS));
+      pendingTouch.current = null;
+    }
+
     const t = state.clock.elapsedTime;
     const mx = mouse.current.x;
     const my = mouse.current.y;
@@ -794,23 +904,30 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
     if (k["KeyA"] || k["ArrowLeft"]) turnInput = -1;
     if (k["KeyD"] || k["ArrowRight"]) turnInput = 1;
 
-    yaw.current -= turnInput * TURN_RATE * dt;
+    // Turning ramps in and out instead of snapping to full rate.
+    yawRate.current += (turnInput * TURN_RATE - yawRate.current) * (1 - Math.exp(-FLY_TUNE.turnEase * dt));
+    yaw.current -= yawRate.current * dt;
 
     let altInput = deadzoneCurve(my);
     if (k["KeyW"] || k["ArrowUp"]) altInput = 1;
     if (k["KeyS"] || k["ArrowDown"]) altInput = -1;
 
-    // Shift = boost 2x, Alt = slow 0.3x
-    let speedMult = 1;
-    if (k["ShiftLeft"] || k["ShiftRight"]) speedMult = 2;
-    if (k["AltLeft"] || k["AltRight"]) speedMult = 0.3;
+    // Throttle (scroll wheel) sets the base speed, which stays put. On top of it,
+    // Shift held boosts and Alt/Q held brakes (mobile: boost/brake buttons),
+    // both easing back to the throttle on release (Ace Combat over War Thunder).
+    const boosting = k["ShiftLeft"] || k["ShiftRight"] || boostActive;
+    const braking = k["AltLeft"] || k["AltRight"] || k["KeyQ"] || brakeActive;
+    const targetSpeed = flySpeed.current * (braking ? 0.3 : boosting ? FLY_TUNE.shiftBoost : 1);
+    const ease = targetSpeed > curSpeed.current ? FLY_TUNE.speedEase : FLY_TUNE.speedEase * 1.6;
+    curSpeed.current += (targetSpeed - curSpeed.current) * (1 - Math.exp(-ease * dt));
+    const actualSpeed = curSpeed.current;
 
-    const actualSpeed = flySpeed.current * speedMult;
-
-    // Climb scales gently with speed using sqrt so it stays proportional
-    // without getting out of control at high speeds
-    const climbScale = Math.sqrt(actualSpeed / DEFAULT_FLY_SPEED);
-    pos.current.y += altInput * CLIMB_RATE * climbScale * dt;
+    // Climb grows slower than speed (sqrt) and ramps in and out; a hovering
+    // plane still climbs and dives, at a floor rate.
+    const climbTarget = altInput * CLIMB_RATE * Math.max(0.6, Math.sqrt(actualSpeed / DEFAULT_FLY_SPEED));
+    climbRate.current += (climbTarget - climbRate.current) * (1 - Math.exp(-FLY_TUNE.climbEase * dt));
+    pos.current.y += climbRate.current * dt;
+    if (pos.current.y <= MIN_ALT || pos.current.y >= MAX_ALT) climbRate.current = 0;
     pos.current.y = Math.max(MIN_ALT, Math.min(MAX_ALT, pos.current.y));
 
     _fwd.set(-Math.sin(yaw.current), 0, -Math.cos(yaw.current));
@@ -840,30 +957,54 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
 
     if (posRef) posRef.current.copy(pos.current);
 
-    const targetBank = -turnInput * MAX_BANK;
+    // Apply pending respawn teleport (server-issued after a kill).
+    // We compare timestamps so we only teleport once per respawn event.
+    if (pendingRespawnRef?.current && pendingRespawnRef.current.at > lastAppliedRespawnAt.current) {
+      const r = pendingRespawnRef.current;
+      pos.current.set(r.x, r.y, r.z);
+      lastAppliedRespawnAt.current = r.at;
+    }
+
+    // Broadcast position to multiplayer presence (throttled internally)
+    onFlyMove?.(pos.current.x, pos.current.y, pos.current.z, yaw.current, bank.current);
+
+    const targetBank = -(yawRate.current / TURN_RATE) * MAX_BANK;
     bank.current += (targetBank - bank.current) * 5 * dt;
 
     const targetPitch = altInput * MAX_PITCH;
     pitch.current += (targetPitch - pitch.current) * 6 * dt;
 
     if (ref.current) {
-      ref.current.visible = true;
-      ref.current.position.copy(pos.current);
-      ref.current.rotation.set(pitch.current, yaw.current, bank.current, "YXZ");
+      // Hide the vehicle while downed — gives feedback that you actually
+      // died and prevents observers from seeing a ghost ship floating.
+      const downed = selfStateRef && selfStateRef.current.downedUntil > Date.now();
+      ref.current.visible = !downed;
+      if (!downed) {
+        ref.current.position.copy(pos.current);
+        ref.current.rotation.set(pitch.current, yaw.current, bank.current, "YXZ");
+      }
     }
 
-    const camDist = 35 + flySpeed.current * 0.2;
-    _camOffset.set(0, 15, camDist).applyAxisAngle(_yAxis, yaw.current);
-    _idealCamPos.copy(pos.current).add(_camOffset);
-
-    _idealLook.copy(pos.current).addScaledVector(_fwd, 5).y += 2;
-
-    const lerpXZ = 2.0 * dt;
-    const lerpY = 1.8 * dt;
-    camPos.current.x += (_idealCamPos.x - camPos.current.x) * lerpXZ;
-    camPos.current.z += (_idealCamPos.z - camPos.current.z) * lerpXZ;
-    camPos.current.y += (_idealCamPos.y - camPos.current.y) * lerpY;
-    camLook.current.lerp(_idealLook, 4.0 * dt);
+    // Camera arm: a fixed distance behind the plane, swinging in behind turns
+    // and following climbs with a lag. Only its angle and height are smoothed,
+    // never its position, so the lag doesn't grow with speed and the camera
+    // can't overshoot the plane.
+    // Lens + shake track how far above the throttle speed the boost has pushed you.
+    const speedK = smoothstep(1.15, Math.max(1.2, FLY_TUNE.shiftBoost), actualSpeed / Math.max(HOVER_BELOW, flySpeed.current));
+    if (camYaw.current === null) camYaw.current = yaw.current;
+    if (camY.current === null) camY.current = camPos.current.y;
+    let dYaw = yaw.current - camYaw.current;
+    dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+    camYaw.current += dYaw * (1 - Math.exp(-FLY_TUNE.camYawLag * dt));
+    camY.current += (pos.current.y + FLY_TUNE.camHeight - camY.current) * (1 - Math.exp(-FLY_TUNE.camHeightLag * dt));
+    const arm = FLY_TUNE.camDist * (1 + 0.12 * speedK);
+    camPos.current.set(
+      pos.current.x + Math.sin(camYaw.current) * arm,
+      camY.current,
+      pos.current.z + Math.cos(camYaw.current) * arm,
+    );
+    camLook.current.copy(pos.current).addScaledVector(_fwd, 8);
+    camLook.current.y += 2;
 
     // Apply transition blend if coming back from free-cam
     if (wasJustUnpaused.current && transitionProgress.current < 1) {
@@ -874,6 +1015,17 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
       camera.position.copy(camPos.current);
     }
     camera.lookAt(camLook.current);
+
+    // Sense of speed: wider lens and a faint shake as boost builds.
+    const persp = camera as THREE.PerspectiveCamera;
+    const fov = BASE_FOV + FLY_TUNE.fovKick * speedK;
+    if (Math.abs(persp.fov - fov) > 0.05) { persp.fov = fov; persp.updateProjectionMatrix(); }
+    if (speedK > 0.05) {
+      const t = state.clock.elapsedTime;
+      const amp = 0.35 * speedK;
+      camera.position.x += Math.sin(t * 37.1) * amp;
+      camera.position.y += Math.sin(t * 41.3 + 1.7) * amp * 0.7;
+    }
 
     // Update trail
     if (!trailInit.current) {
@@ -910,9 +1062,9 @@ function AirplaneFlight({ onExit, onHud, onPause, pauseSignal = 0, hasOverlay = 
     hudTimer.current += dt;
     if (hudTimer.current > 0.25) {
       hudTimer.current = 0;
-      lastHudSpeed.current = Math.round(flySpeed.current);
+      lastHudSpeed.current = Math.round(actualSpeed);
       lastHudAlt.current = Math.round(pos.current.y);
-      onHud(flySpeed.current, pos.current.y, pos.current.x, pos.current.z, yaw.current);
+      onHud(actualSpeed, pos.current.y, pos.current.x, pos.current.z, yaw.current);
     }
   });
 
@@ -967,18 +1119,21 @@ const _cPos = new THREE.Vector3();
 const _cQuat = new THREE.Quaternion();
 const _cEuler = new THREE.Euler();
 
-function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius }: {
+function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius, sfMap, buildings }: {
   playerPosRef: React.MutableRefObject<THREE.Vector3>;
   accentColor: string;
   onCollect: (score: number, earned: number, combo: number, collected: number, maxCombo: number) => void;
   cityRadius: number;
+  sfMap?: SFRenderMap | null;
+  buildings: CityBuilding[];
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const flashRef = useRef<THREE.PointLight>(null);
 
-  // Generate collectible positions using radial zone distribution across the city
+  // Generate collectible positions. In SF mode the city footprint is irregular
+  // and off-center, so coins are anchored above real buildings (always over
+  // land/streets). Otherwise we fall back to radial zones around the origin.
   const items = useMemo<CollectibleDef[]>(() => {
-    const spread = cityRadius * 0.6;
     const now = new Date();
     const start = new Date(now.getFullYear(), 0, 0);
     const dayOfYear = Math.floor((now.getTime() - start.getTime()) / 86400000);
@@ -986,8 +1141,71 @@ function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius }: {
 
     const rng = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 
-    const MIN_SPACING = 80;
     const result: CollectibleDef[] = [];
+
+    // Tier plan: count + altitude band + scoring per ring (shared by both modes).
+    // Altitudes are absolute — player flies between MIN_ALT(25) and MAX_ALT(900).
+    const TIERS: { count: number; minAlt: number; maxAlt: number; type: "common" | "rare" | "epic"; points: number; size: number }[] = [
+      { count: 10, minAlt: 80, maxAlt: 250, type: "common", points: 1, size: 6 },
+      { count: 12, minAlt: 200, maxAlt: 500, type: "common", points: 1, size: 6 },
+      { count: 4, minAlt: 300, maxAlt: 600, type: "rare", points: 5, size: 9 },
+      { count: 8, minAlt: 250, maxAlt: 550, type: "common", points: 1, size: 6 },
+      { count: 4, minAlt: 400, maxAlt: 700, type: "rare", points: 5, size: 9 },
+      { count: 2, minAlt: 650, maxAlt: 850, type: "epic", points: 25, size: 14 },
+    ];
+
+    // ── SF mode: anchor coins above real buildings, spread across the city ──
+    // Only buildings near downtown: across the whole Bay the coins were too sparse to chase.
+    const coinR = Math.min(cityRadius, COIN_RADIUS);
+    const pool = sfMap ? buildings.filter((b) => b.position[0] ** 2 + b.position[2] ** 2 <= coinR * coinR) : [];
+    if (sfMap && pool.length > 0) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const b of pool) {
+        const x = b.position[0], z = b.position[2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      const span = Math.max(maxX - minX, maxZ - minZ);
+      const total = TIERS.reduce((s, t) => s + t.count, 0);
+      // Target an even spread: spacing scaled to footprint size vs coin count.
+      const baseSep = (span / Math.sqrt(total)) * 0.7;
+
+      const placed: { x: number; z: number }[] = [];
+      const farEnough = (x: number, z: number, sep: number) =>
+        placed.every(p => (p.x - x) ** 2 + (p.z - z) ** 2 >= sep * sep);
+
+      // Pick a building, relaxing the spacing requirement if the map is crowded.
+      const pickXZ = (): [number, number] => {
+        for (let relax = 0; relax < 6; relax++) {
+          const sep = baseSep * (1 - relax * 0.15);
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const b = pool[Math.floor(rng() * pool.length)];
+            const x = b.position[0] + (rng() - 0.5) * 60;
+            const z = b.position[2] + (rng() - 0.5) * 60;
+            if (farEnough(x, z, sep)) { placed.push({ x, z }); return [x, z]; }
+          }
+        }
+        const b = pool[Math.floor(rng() * pool.length)];
+        const x = b.position[0], z = b.position[2];
+        placed.push({ x, z });
+        return [x, z];
+      };
+
+      for (const tier of TIERS) {
+        for (let i = 0; i < tier.count; i++) {
+          const [x, z] = pickXZ();
+          const y = tier.minAlt + rng() * (tier.maxAlt - tier.minAlt);
+          result.push({ x, y, z, type: tier.type, points: tier.points, size: tier.size });
+        }
+      }
+      return result;
+    }
+
+    // ── Default mode: radial zone distribution around the origin ──
+    const spread = cityRadius * 0.6;
+    const MIN_SPACING = 80;
 
     // Check minimum distance against all placed items
     const tooClose = (x: number, y: number, z: number) =>
@@ -1030,7 +1248,6 @@ function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius }: {
       }
     };
 
-    // Altitudes are absolute — player flies between MIN_ALT(25) and MAX_ALT(900)
     // Inner ring: 10 commons between buildings, low altitude
     placeInZone(10, spread * 0.2, spread * 0.4, 80, 250, "common", 1, 6);
     // Mid ring: 12 commons + 4 rares, medium altitude
@@ -1042,7 +1259,7 @@ function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius }: {
     placeInZone(2, spread * 0.7, spread, 650, 850, "epic", 25, 14);
 
     return result;
-  }, [cityRadius]);
+  }, [cityRadius, sfMap, buildings]);
 
   // Track collected state
   const collected = useRef(new Uint8Array(COLLECTIBLE_COUNT));
@@ -1179,7 +1396,7 @@ function SkyCollectibles({ playerPosRef, accentColor, onCollect, cityRadius }: {
 function CameraReset() {
   const { camera } = useThree();
   useEffect(() => {
-    camera.position.set(400, 450, 600);
+    camera.position.set(-400, 450, -600);
     camera.lookAt(0, 30, 0);
   }, [camera]);
   return null;
@@ -1221,23 +1438,6 @@ function Tree3D({ position, variant }: { position: [number, number, number]; var
   );
 }
 
-// ─── Street Lamp ──────────────────────────────────────────────
-
-function StreetLamp({ position }: { position: [number, number, number] }) {
-  return (
-    <group position={position}>
-      <mesh position={[0, 9, 0]}>
-        <cylinderGeometry args={[0.3, 0.45, 18, 6]} />
-        <meshStandardMaterial color="#4a4a4a" emissive="#4a4a4a" emissiveIntensity={0.3} />
-      </mesh>
-      <mesh position={[0, 18.5, 0]}>
-        <boxGeometry args={[1.5, 0.8, 1.5]} />
-        <meshStandardMaterial color="#f0d870" emissive="#f0d870" emissiveIntensity={2.0} toneMapped={false} />
-      </mesh>
-    </group>
-  );
-}
-
 // ─── Parked Car ───────────────────────────────────────────────
 
 function ParkedCar({ position, rotation, variant }: { position: [number, number, number]; rotation: number; variant: number }) {
@@ -1252,55 +1452,6 @@ function ParkedCar({ position, rotation, variant }: { position: [number, number,
       <mesh position={[0, 3.1, 0]}>
         <boxGeometry args={[5, 2, 3.2]} />
         <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.25} />
-      </mesh>
-    </group>
-  );
-}
-
-// ─── Park Bench ───────────────────────────────────────────────
-
-const _dBox = /* @__PURE__ */ new THREE.BoxGeometry(1, 1, 1);
-const _dPlane = /* @__PURE__ */ new THREE.PlaneGeometry(1, 1);
-
-function ParkBench({ position, rotation }: { position: [number, number, number]; rotation: number }) {
-  return (
-    <group position={position} rotation={[0, rotation, 0]}>
-      <mesh position={[0, 0.9, 0]} geometry={_dBox} scale={[5, 0.3, 1.5]}>
-        <meshStandardMaterial color="#6b4226" emissive="#6b4226" emissiveIntensity={0.3} />
-      </mesh>
-      <mesh position={[0, 1.7, -0.65]} rotation={[0.15, 0, 0]} geometry={_dBox} scale={[5, 1.3, 0.2]}>
-        <meshStandardMaterial color="#6b4226" emissive="#6b4226" emissiveIntensity={0.3} />
-      </mesh>
-      <mesh position={[-2, 0.45, 0]} geometry={_dBox} scale={[0.3, 0.9, 1.2]}>
-        <meshStandardMaterial color="#3a3a3a" emissive="#3a3a3a" emissiveIntensity={0.3} />
-      </mesh>
-      <mesh position={[2, 0.45, 0]} geometry={_dBox} scale={[0.3, 0.9, 1.2]}>
-        <meshStandardMaterial color="#3a3a3a" emissive="#3a3a3a" emissiveIntensity={0.3} />
-      </mesh>
-    </group>
-  );
-}
-
-// ─── Fountain ─────────────────────────────────────────────────
-
-function Fountain({ position }: { position: [number, number, number] }) {
-  return (
-    <group position={position}>
-      <mesh position={[0, 1.2, 0]}>
-        <cylinderGeometry args={[8, 8.5, 2.4, 16]} />
-        <meshStandardMaterial color="#707070" emissive="#707070" emissiveIntensity={0.25} />
-      </mesh>
-      <mesh position={[0, 3.4, 0]}>
-        <cylinderGeometry args={[5, 5.5, 2, 12]} />
-        <meshStandardMaterial color="#808080" emissive="#808080" emissiveIntensity={0.25} />
-      </mesh>
-      <mesh position={[0, 5.6, 0]}>
-        <cylinderGeometry args={[2.5, 3.2, 2, 10]} />
-        <meshStandardMaterial color="#909090" emissive="#909090" emissiveIntensity={0.25} />
-      </mesh>
-      <mesh position={[0, 7.2, 0]}>
-        <cylinderGeometry args={[1.8, 2, 1.2, 10]} />
-        <meshStandardMaterial color="#4090d0" emissive="#2060a0" emissiveIntensity={2.0} toneMapped={false} transparent opacity={0.7} />
       </mesh>
     </group>
   );
@@ -1333,339 +1484,6 @@ function Decorations({ items }: { items: CityDecoration[] }) {
           default: return null;
         }
       })}
-    </>
-  );
-}
-
-// ─── Instanced Decorations (single draw call per type) ───────
-
-const _dMatrix = new THREE.Matrix4();
-const _dPos = new THREE.Vector3();
-const _dQuat = new THREE.Quaternion();
-const _dScale = new THREE.Vector3();
-const _dEuler = new THREE.Euler();
-const _dLocalPos = new THREE.Vector3();
-const _dPartQuat = new THREE.Quaternion();
-
-function InstancedDecorations({ items, roadMarkingColor, sidewalkColor }: { items: CityDecoration[]; roadMarkingColor: string; sidewalkColor: string }) {
-  const trees = useMemo(() => items.filter(d => d.type === 'tree'), [items]);
-  const lamps = useMemo(() => items.filter(d => d.type === 'streetLamp'), [items]);
-  const cars = useMemo(() => items.filter(d => d.type === 'car'), [items]);
-  const roadMarkings = useMemo(() => items.filter(d => d.type === 'roadMarking'), [items]);
-  const benches = useMemo(() => items.filter(d => d.type === 'bench'), [items]);
-  const fountains = useMemo(() => items.filter(d => d.type === 'fountain'), [items]);
-  const sidewalks = useMemo(() => items.filter(d => d.type === 'sidewalk'), [items]);
-
-  const treeTrunkRef = useRef<THREE.InstancedMesh>(null);
-  const treeCanopyRef = useRef<THREE.InstancedMesh>(null);
-  const lampPoleRef = useRef<THREE.InstancedMesh>(null);
-  const lampLightRef = useRef<THREE.InstancedMesh>(null);
-  const carBodyRef = useRef<THREE.InstancedMesh>(null);
-  const carCabinRef = useRef<THREE.InstancedMesh>(null);
-  const roadMarkingRef = useRef<THREE.InstancedMesh>(null);
-  const benchSeatRef = useRef<THREE.InstancedMesh>(null);
-  const benchBackRef = useRef<THREE.InstancedMesh>(null);
-  const benchLegLRef = useRef<THREE.InstancedMesh>(null);
-  const benchLegRRef = useRef<THREE.InstancedMesh>(null);
-  const fountainBasinRef = useRef<THREE.InstancedMesh>(null);
-  const fountainMidRef = useRef<THREE.InstancedMesh>(null);
-  const fountainUpperRef = useRef<THREE.InstancedMesh>(null);
-  const fountainWaterRef = useRef<THREE.InstancedMesh>(null);
-  const sidewalkRef = useRef<THREE.InstancedMesh>(null);
-
-  // Shared geometries
-  const geos = useMemo(() => ({
-    treeTrunk: new THREE.CylinderGeometry(1, 1.3, 1, 6),
-    treeCanopy: new THREE.ConeGeometry(1, 1, 8),
-    lampPole: new THREE.CylinderGeometry(0.3, 0.45, 18, 6),
-    lampLight: new THREE.BoxGeometry(1.5, 0.8, 1.5),
-    carBody: new THREE.BoxGeometry(8, 2.5, 3.5),
-    carCabin: new THREE.BoxGeometry(5, 2, 3.2),
-    roadMarking: new THREE.PlaneGeometry(1, 1),
-    fountainBasin: new THREE.CylinderGeometry(8, 8.5, 2.4, 16),
-    fountainMid: new THREE.CylinderGeometry(5, 5.5, 2, 12),
-    fountainUpper: new THREE.CylinderGeometry(2.5, 3.2, 2, 10),
-    fountainWater: new THREE.CylinderGeometry(1.8, 2, 1.2, 10),
-  }), []);
-
-  // Shared materials
-  const mats = useMemo(() => ({
-    treeTrunk: new THREE.MeshStandardMaterial({ color: "#5a3a1e", emissive: "#5a3a1e", emissiveIntensity: 0.35 }),
-    treeCanopy: new THREE.MeshStandardMaterial({ color: "#2d5a1e", emissive: "#2d5a1e", emissiveIntensity: 0.45 }),
-    lampPole: new THREE.MeshStandardMaterial({ color: "#4a4a4a", emissive: "#4a4a4a", emissiveIntensity: 0.3 }),
-    lampLight: new THREE.MeshStandardMaterial({
-      color: "#f0d870", emissive: "#f0d870", emissiveIntensity: 2.0, toneMapped: false,
-    }),
-    carBody: new THREE.MeshStandardMaterial({ color: "#808080", emissive: "#808080", emissiveIntensity: 0.2 }),
-    carCabin: new THREE.MeshStandardMaterial({ color: "#808080", emissive: "#808080", emissiveIntensity: 0.2 }),
-    roadMarking: new THREE.MeshStandardMaterial({
-      color: roadMarkingColor, emissive: roadMarkingColor, emissiveIntensity: 0.8,
-    }),
-    benchWood: new THREE.MeshStandardMaterial({ color: "#6b4226", emissive: "#6b4226", emissiveIntensity: 0.3 }),
-    benchMetal: new THREE.MeshStandardMaterial({ color: "#3a3a3a", emissive: "#3a3a3a", emissiveIntensity: 0.3 }),
-    fountainStone1: new THREE.MeshStandardMaterial({ color: "#707070", emissive: "#707070", emissiveIntensity: 0.25 }),
-    fountainStone2: new THREE.MeshStandardMaterial({ color: "#808080", emissive: "#808080", emissiveIntensity: 0.25 }),
-    fountainStone3: new THREE.MeshStandardMaterial({ color: "#909090", emissive: "#909090", emissiveIntensity: 0.25 }),
-    fountainWater: new THREE.MeshStandardMaterial({ color: "#4090d0", emissive: "#2060a0", emissiveIntensity: 2.0, toneMapped: false, transparent: true, opacity: 0.7 }),
-    sidewalk: new THREE.MeshStandardMaterial({ color: sidewalkColor, emissive: sidewalkColor, emissiveIntensity: 0.2, roughness: 0.85 }),
-  }), [roadMarkingColor, sidewalkColor]);
-
-  // Set up tree instances
-  useEffect(() => {
-    if (!treeTrunkRef.current || !treeCanopyRef.current || trees.length === 0) return;
-    const greens = [new THREE.Color('#2d5a1e'), new THREE.Color('#1e6b2e'), new THREE.Color('#3a7a2a')];
-
-    for (let i = 0; i < trees.length; i++) {
-      const d = trees[i];
-      const trunkH = 8 + d.variant * 1.5;
-      const canopyH = 10 + d.variant * 2;
-      const canopyR = 6 + d.variant * 0.8;
-
-      _dQuat.identity();
-      _dPos.set(d.position[0], d.position[1] + trunkH / 2, d.position[2]);
-      _dScale.set(1, trunkH, 1);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      treeTrunkRef.current.setMatrixAt(i, _dMatrix);
-
-      _dPos.set(d.position[0], d.position[1] + trunkH + canopyH / 2 - 1, d.position[2]);
-      _dScale.set(canopyR, canopyH, canopyR);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      treeCanopyRef.current.setMatrixAt(i, _dMatrix);
-      treeCanopyRef.current.setColorAt(i, greens[d.variant % greens.length]);
-    }
-
-    treeTrunkRef.current.instanceMatrix.needsUpdate = true;
-    treeCanopyRef.current.instanceMatrix.needsUpdate = true;
-    if (treeCanopyRef.current.instanceColor) treeCanopyRef.current.instanceColor.needsUpdate = true;
-  }, [trees]);
-
-  // Set up lamp instances
-  useEffect(() => {
-    if (!lampPoleRef.current || !lampLightRef.current || lamps.length === 0) return;
-    _dQuat.identity();
-    _dScale.set(1, 1, 1);
-
-    for (let i = 0; i < lamps.length; i++) {
-      const d = lamps[i];
-      _dPos.set(d.position[0], d.position[1] + 9, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      lampPoleRef.current.setMatrixAt(i, _dMatrix);
-
-      _dPos.set(d.position[0], d.position[1] + 18.5, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      lampLightRef.current.setMatrixAt(i, _dMatrix);
-    }
-
-    lampPoleRef.current.instanceMatrix.needsUpdate = true;
-    lampLightRef.current.instanceMatrix.needsUpdate = true;
-  }, [lamps]);
-
-  // Set up car instances
-  useEffect(() => {
-    if (!carBodyRef.current || !carCabinRef.current || cars.length === 0) return;
-    const carColors = [
-      new THREE.Color('#c03030'), new THREE.Color('#3050a0'),
-      new THREE.Color('#d0d0d0'), new THREE.Color('#2a2a2a'),
-    ];
-
-    for (let i = 0; i < cars.length; i++) {
-      const d = cars[i];
-      _dEuler.set(0, d.rotation, 0);
-      _dQuat.setFromEuler(_dEuler);
-      _dScale.set(1, 1, 1);
-
-      _dPos.set(d.position[0], d.position[1] + 1.25, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      carBodyRef.current.setMatrixAt(i, _dMatrix);
-      carBodyRef.current.setColorAt(i, carColors[d.variant % carColors.length]);
-
-      _dPos.set(d.position[0], d.position[1] + 3.1, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      carCabinRef.current.setMatrixAt(i, _dMatrix);
-      carCabinRef.current.setColorAt(i, carColors[d.variant % carColors.length]);
-    }
-
-    carBodyRef.current.instanceMatrix.needsUpdate = true;
-    carCabinRef.current.instanceMatrix.needsUpdate = true;
-    if (carBodyRef.current.instanceColor) carBodyRef.current.instanceColor.needsUpdate = true;
-    if (carCabinRef.current.instanceColor) carCabinRef.current.instanceColor.needsUpdate = true;
-  }, [cars]);
-
-  // Set up road marking instances
-  useEffect(() => {
-    if (!roadMarkingRef.current || roadMarkings.length === 0) return;
-
-    for (let i = 0; i < roadMarkings.length; i++) {
-      const d = roadMarkings[i];
-      const w = d.size?.[0] ?? 2;
-      const h = d.size?.[1] ?? 6;
-
-      _dEuler.set(-Math.PI / 2, d.rotation, 0);
-      _dQuat.setFromEuler(_dEuler);
-      _dPos.set(d.position[0], d.position[1], d.position[2]);
-      _dScale.set(w, h, 1);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      roadMarkingRef.current.setMatrixAt(i, _dMatrix);
-    }
-
-    roadMarkingRef.current.instanceMatrix.needsUpdate = true;
-  }, [roadMarkings]);
-
-  // Set up bench instances
-  useEffect(() => {
-    if (!benchSeatRef.current || !benchBackRef.current || !benchLegLRef.current || !benchLegRRef.current || benches.length === 0) return;
-
-    for (let i = 0; i < benches.length; i++) {
-      const d = benches[i];
-      _dEuler.set(0, d.rotation, 0);
-      _dQuat.setFromEuler(_dEuler);
-
-      // Seat: local [0, 0.9, 0], scale [5, 0.3, 1.5]
-      _dLocalPos.set(0, 0.9, 0).applyQuaternion(_dQuat);
-      _dPos.set(d.position[0] + _dLocalPos.x, d.position[1] + _dLocalPos.y, d.position[2] + _dLocalPos.z);
-      _dScale.set(5, 0.3, 1.5);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      benchSeatRef.current.setMatrixAt(i, _dMatrix);
-
-      // Backrest: local [0, 1.7, -0.65], rot [0.15, 0, 0], scale [5, 1.3, 0.2]
-      _dLocalPos.set(0, 1.7, -0.65).applyQuaternion(_dQuat);
-      _dPos.set(d.position[0] + _dLocalPos.x, d.position[1] + _dLocalPos.y, d.position[2] + _dLocalPos.z);
-      _dEuler.set(0.15, 0, 0);
-      _dPartQuat.setFromEuler(_dEuler);
-      _dPartQuat.premultiply(_dQuat);
-      _dScale.set(5, 1.3, 0.2);
-      _dMatrix.compose(_dPos, _dPartQuat, _dScale);
-      benchBackRef.current.setMatrixAt(i, _dMatrix);
-
-      // Leg L: local [-2, 0.45, 0], scale [0.3, 0.9, 1.2]
-      _dEuler.set(0, d.rotation, 0);
-      _dQuat.setFromEuler(_dEuler);
-      _dLocalPos.set(-2, 0.45, 0).applyQuaternion(_dQuat);
-      _dPos.set(d.position[0] + _dLocalPos.x, d.position[1] + _dLocalPos.y, d.position[2] + _dLocalPos.z);
-      _dScale.set(0.3, 0.9, 1.2);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      benchLegLRef.current.setMatrixAt(i, _dMatrix);
-
-      // Leg R: local [2, 0.45, 0], scale [0.3, 0.9, 1.2]
-      _dLocalPos.set(2, 0.45, 0).applyQuaternion(_dQuat);
-      _dPos.set(d.position[0] + _dLocalPos.x, d.position[1] + _dLocalPos.y, d.position[2] + _dLocalPos.z);
-      _dScale.set(0.3, 0.9, 1.2);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      benchLegRRef.current.setMatrixAt(i, _dMatrix);
-    }
-
-    benchSeatRef.current.instanceMatrix.needsUpdate = true;
-    benchBackRef.current.instanceMatrix.needsUpdate = true;
-    benchLegLRef.current.instanceMatrix.needsUpdate = true;
-    benchLegRRef.current.instanceMatrix.needsUpdate = true;
-  }, [benches]);
-
-  // Set up fountain instances
-  useEffect(() => {
-    if (!fountainBasinRef.current || !fountainMidRef.current || !fountainUpperRef.current || !fountainWaterRef.current || fountains.length === 0) return;
-    _dQuat.identity();
-    _dScale.set(1, 1, 1);
-
-    for (let i = 0; i < fountains.length; i++) {
-      const d = fountains[i];
-
-      // Basin: y+1.2
-      _dPos.set(d.position[0], d.position[1] + 1.2, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      fountainBasinRef.current.setMatrixAt(i, _dMatrix);
-
-      // Mid: y+3.4
-      _dPos.set(d.position[0], d.position[1] + 3.4, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      fountainMidRef.current.setMatrixAt(i, _dMatrix);
-
-      // Upper: y+5.6
-      _dPos.set(d.position[0], d.position[1] + 5.6, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      fountainUpperRef.current.setMatrixAt(i, _dMatrix);
-
-      // Water: y+7.2
-      _dPos.set(d.position[0], d.position[1] + 7.2, d.position[2]);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      fountainWaterRef.current.setMatrixAt(i, _dMatrix);
-    }
-
-    fountainBasinRef.current.instanceMatrix.needsUpdate = true;
-    fountainMidRef.current.instanceMatrix.needsUpdate = true;
-    fountainUpperRef.current.instanceMatrix.needsUpdate = true;
-    fountainWaterRef.current.instanceMatrix.needsUpdate = true;
-  }, [fountains]);
-
-  // Set up sidewalk instances
-  useEffect(() => {
-    if (!sidewalkRef.current || sidewalks.length === 0) return;
-
-    for (let i = 0; i < sidewalks.length; i++) {
-      const d = sidewalks[i];
-      const w = d.size?.[0] ?? 1;
-      const h = d.size?.[1] ?? 1;
-
-      _dEuler.set(-Math.PI / 2, 0, 0);
-      _dQuat.setFromEuler(_dEuler);
-      _dPos.set(d.position[0], d.position[1], d.position[2]);
-      _dScale.set(w, h, 1);
-      _dMatrix.compose(_dPos, _dQuat, _dScale);
-      sidewalkRef.current.setMatrixAt(i, _dMatrix);
-    }
-
-    sidewalkRef.current.instanceMatrix.needsUpdate = true;
-  }, [sidewalks]);
-
-  // Dispose
-  useEffect(() => {
-    return () => {
-      Object.values(geos).forEach(g => g.dispose());
-      Object.values(mats).forEach(m => m.dispose());
-    };
-  }, [geos, mats]);
-
-  return (
-    <>
-      {trees.length > 0 && (
-        <>
-          <instancedMesh ref={treeTrunkRef} args={[geos.treeTrunk, mats.treeTrunk, trees.length]} />
-          <instancedMesh ref={treeCanopyRef} args={[geos.treeCanopy, mats.treeCanopy, trees.length]} />
-        </>
-      )}
-      {lamps.length > 0 && (
-        <>
-          <instancedMesh ref={lampPoleRef} args={[geos.lampPole, mats.lampPole, lamps.length]} />
-          <instancedMesh ref={lampLightRef} args={[geos.lampLight, mats.lampLight, lamps.length]} />
-        </>
-      )}
-      {cars.length > 0 && (
-        <>
-          <instancedMesh ref={carBodyRef} args={[geos.carBody, mats.carBody, cars.length]} />
-          <instancedMesh ref={carCabinRef} args={[geos.carCabin, mats.carCabin, cars.length]} />
-        </>
-      )}
-      {roadMarkings.length > 0 && (
-        <instancedMesh ref={roadMarkingRef} args={[geos.roadMarking, mats.roadMarking, roadMarkings.length]} />
-      )}
-      {benches.length > 0 && (
-        <>
-          <instancedMesh ref={benchSeatRef} args={[_dBox, mats.benchWood, benches.length]} />
-          <instancedMesh ref={benchBackRef} args={[_dBox, mats.benchWood, benches.length]} />
-          <instancedMesh ref={benchLegLRef} args={[_dBox, mats.benchMetal, benches.length]} />
-          <instancedMesh ref={benchLegRRef} args={[_dBox, mats.benchMetal, benches.length]} />
-        </>
-      )}
-      {fountains.length > 0 && (
-        <>
-          <instancedMesh ref={fountainBasinRef} args={[geos.fountainBasin, mats.fountainStone1, fountains.length]} />
-          <instancedMesh ref={fountainMidRef} args={[geos.fountainMid, mats.fountainStone2, fountains.length]} />
-          <instancedMesh ref={fountainUpperRef} args={[geos.fountainUpper, mats.fountainStone3, fountains.length]} />
-          <instancedMesh ref={fountainWaterRef} args={[geos.fountainWater, mats.fountainWater, fountains.length]} />
-        </>
-      )}
-      {sidewalks.length > 0 && (
-        <instancedMesh ref={sidewalkRef} args={[_dPlane, mats.sidewalk, sidewalks.length]} />
-      )}
     </>
   );
 }
@@ -1890,29 +1708,162 @@ function Waterfront({ river, dockColor }: { river: CityRiver; dockColor: string 
 
 // ─── Orbit Scene (controls + focus) ──────────────────────────
 
-function OrbitScene({ buildings, focusedBuilding, focusedBuildingB }: { buildings: CityBuilding[]; focusedBuilding: string | null; focusedBuildingB?: string | null }) {
+function OrbitScene({ buildings, focusedBuilding, focusedBuildingB, focusPosition, isCompareCinematicPlaying, onCameraMove, homeTarget, maxDistance }: { buildings: CityBuilding[]; focusedBuilding: string | null; focusedBuildingB?: string | null; focusPosition?: [number, number, number] | null; isCompareCinematicPlaying?: boolean; onCameraMove?: (x: number, z: number, tx: number, tz: number) => void; homeTarget?: [number, number, number] | null; maxDistance?: number }) {
   const controlsRef = useRef<any>(null);
   const { camera } = useThree();
+  const frameCount = useRef(0);
 
-  // Reset camera on mount — wide panorama centered on founder area
+  // Reset camera on mount — wide panorama from front, E.Arcade centered.
+  // The home intro ends on this exact pose, so it hands over without a cut.
   useEffect(() => {
-    camera.position.set(800, 700, 1000);
+    camera.position.set(...HOME_CAM);
     camera.lookAt(TARGET_X, TARGET_Y, TARGET_Z);
   }, [camera]);
 
+  // Camera moves driven by the map UI and shortcuts (Google Maps style):
+  // double-click / + / - zoom, the compass (face north), city chips and radar
+  // clicks (fly to a place). One animation: the target glides, the camera
+  // arcs up with the distance travelled and comes back down, heading turns
+  // the short way.
+  const navAnim = useRef<{
+    t: number; dur: number;
+    fromTarget: THREE.Vector3; toTarget: THREE.Vector3;
+    fromR: number; toR: number; fromTheta: number; toTheta: number; phi: number; arc: number;
+  } | null>(null);
+  const { gl } = useThree();
+  useEffect(() => {
+    const el = gl.domElement;
+    const ray = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const sph = new THREE.Spherical();
+    const start = (toTarget: THREE.Vector3, toR: number | null, toTheta: number | null) => {
+      const c = controlsRef.current;
+      if (!c) return;
+      mapNav.userMoved = true;
+      c.autoRotate = false;
+      const from = (c.target as THREE.Vector3).clone();
+      sph.setFromVector3(camera.position.clone().sub(from));
+      const travel = from.distanceTo(toTarget);
+      let dTheta = (toTheta ?? sph.theta) - sph.theta;
+      dTheta = Math.atan2(Math.sin(dTheta), Math.cos(dTheta));
+      navAnim.current = {
+        t: 0,
+        dur: Math.min(2.8, 0.45 + travel / 7000),
+        fromTarget: from, toTarget,
+        fromR: sph.radius, toR: Math.min(c.maxDistance, Math.max(c.minDistance, toR ?? sph.radius)),
+        fromTheta: sph.theta, toTheta: sph.theta + dTheta,
+        phi: sph.phi,
+        arc: Math.min(18000, travel * 0.55),
+      };
+    };
+    const zoomToward = (point: THREE.Vector3 | null, factor: number) => {
+      const c = controlsRef.current;
+      if (!c) return;
+      const target = c.target as THREE.Vector3;
+      const toTarget = point ? target.clone().lerp(point, 1 - factor) : target.clone();
+      start(toTarget, camera.position.distanceTo(target) * factor, null);
+    };
+    const onDbl = (e: MouseEvent) => {
+      const r = el.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      ray.setFromCamera(ndc, camera);
+      const hit = new THREE.Vector3();
+      zoomToward(ray.ray.intersectPlane(ground, hit) ? hit : null, 0.5);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.key === "+" || e.key === "=") zoomToward(null, 0.6);
+      else if (e.key === "-" || e.key === "_") zoomToward(null, 1 / 0.6);
+    };
+    const unsub = mapNavBus.subscribe((cmd) => {
+      const c = controlsRef.current;
+      if (!c) return;
+      if (cmd.type === "zoom") zoomToward(null, cmd.factor);
+      else if (cmd.type === "north") start((c.target as THREE.Vector3).clone(), null, 0);
+      else if (cmd.type === "flyTo") start(new THREE.Vector3(cmd.x, 0, cmd.z), cmd.distance ?? null, null);
+    });
+    const detachTrackpad = attachTrackpadOrbit(el, () => controlsRef.current);
+    el.addEventListener("dblclick", onDbl);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      unsub();
+      detachTrackpad();
+      el.removeEventListener("dblclick", onDbl);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [gl, camera]);
+
+  const _navSph = useMemo(() => new THREE.Spherical(), []);
+  useFrame((_, delta) => {
+    const c = controlsRef.current;
+    if (!c) return;
+    // Tilt flattens as you zoom out, like Google Earth: close up you can look
+    // across the streets, from high up it becomes a map seen from above.
+    const d = camera.position.distanceTo(c.target);
+    c.maxPolarAngle = MAX_TILT - (MAX_TILT - MIN_TILT_FAR) * smoothstep(2500, 20000, d);
+    const a = navAnim.current;
+    if (a) {
+      a.t = Math.min(1, a.t + delta / a.dur);
+      const e = a.t < 0.5 ? 4 * a.t ** 3 : 1 - (-2 * a.t + 2) ** 3 / 2; // ease in-out
+      c.target.lerpVectors(a.fromTarget, a.toTarget, e);
+      _navSph.set(
+        a.fromR + (a.toR - a.fromR) * e + a.arc * Math.sin(Math.PI * e),
+        a.phi,
+        a.fromTheta + (a.toTheta - a.fromTheta) * e,
+      );
+      camera.position.setFromSpherical(_navSph).add(c.target);
+      c.update();
+      if (a.t >= 1) navAnim.current = null;
+    }
+  });
+
+  // Report camera position ~10fps (every 6 frames), and only when it moved —
+  // an idle camera used to re-render the whole page 10×/s.
+  const lastReported = useRef<[number, number, number, number]>([NaN, NaN, NaN, NaN]);
+  useFrame(() => {
+    frameCount.current++;
+    if (frameCount.current % 6 !== 0 || !onCameraMove) return;
+    const t = controlsRef.current?.target;
+    const x = camera.position.x, z = camera.position.z, tx = t?.x ?? 0, tz = t?.z ?? 0;
+    const l = lastReported.current;
+    if (Math.abs(x - l[0]) + Math.abs(z - l[1]) + Math.abs(tx - l[2]) + Math.abs(tz - l[3]) < 0.5) return;
+    lastReported.current = [x, z, tx, tz];
+    onCameraMove(x, z, tx, tz);
+  });
+
   return (
     <>
-      <CameraFocus buildings={buildings} focusedBuilding={focusedBuilding} focusedBuildingB={focusedBuildingB} controlsRef={controlsRef} />
+      {!isCompareCinematicPlaying && (
+        <CameraFocus buildings={buildings} focusedBuilding={focusedBuilding} focusedBuildingB={focusedBuildingB} controlsRef={controlsRef} focusPosition={focusPosition} />
+      )}
+      {/* Google Maps / Earth style: left-drag pans the ground, right-drag (or
+          Shift/Ctrl + left) rotates and tilts, the wheel zooms toward the
+          cursor, arrows pan; one finger pans, two pinch and rotate; on a
+          trackpad two-finger swipe rotates and tilts, pinch zooms. */}
       <OrbitControls
         ref={controlsRef}
         enableDamping
-        dampingFactor={0.06}
+        dampingFactor={0.08}
         minDistance={40}
-        maxDistance={2500}
-        maxPolarAngle={Math.PI / 2.1}
-        target={[TARGET_X, TARGET_Y, TARGET_Z]}
-        autoRotate
+        maxDistance={maxDistance ?? 2500}
+        maxPolarAngle={MAX_TILT}
+        target={homeTarget ?? [TARGET_X, TARGET_Y, TARGET_Z]}
+        autoRotate={!mapNav.userMoved}
         autoRotateSpeed={0.15}
+        mouseButtons={{ LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }}
+        touches={{ ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }}
+        screenSpacePanning={false}
+        zoomToCursor
+        keyEvents
+        keyPanSpeed={40}
+        onStart={() => {
+          // The city stops turning on its own the moment you take the camera.
+          mapNav.userMoved = true;
+          if (controlsRef.current) controlsRef.current.autoRotate = false;
+          navAnim.current = null;
+        }}
       />
     </>
   );
@@ -1925,7 +1876,7 @@ function WallpaperOrbitScene({ speed }: { speed: number }) {
   const { camera } = useThree();
 
   useEffect(() => {
-    camera.position.set(800, 700, 1000);
+    camera.position.set(-800, 700, -1000);
     camera.lookAt(TARGET_X, TARGET_Y, TARGET_Z);
   }, [camera]);
 
@@ -1958,6 +1909,7 @@ interface Props {
   decorations: CityDecoration[];
   river?: CityRiver | null;
   bridges?: CityBridge[];
+  sfMap?: SFRenderMap | null;
   flyMode: boolean;
   flyVehicle?: string;
   onExitFly: () => void;
@@ -1974,17 +1926,29 @@ interface Props {
   flyPauseSignal?: number;
   flyHasOverlay?: boolean;
   flyStartPaused?: boolean;
+  isMobile?: boolean;
+  onJoystickState?: (state: { baseX: number; baseY: number; dx: number; dy: number } | null) => void;
+  flyBoostActive?: boolean;
+  flyBrakeActive?: boolean;
   skyAds?: SkyAd[];
   onAdClick?: (ad: SkyAd) => void;
   onAdViewed?: (adId: string) => void;
   introMode?: boolean;
   onIntroEnd?: () => void;
+  // Fixed quality tier for the session; "high" unless the device/user says otherwise.
+  perfMode?: "low" | "high";
+  // Fired on sustained frame drops (outside intro/cinematics) so the host UI
+  // can suggest switching to low. Never changes quality by itself.
+  onPerfDecline?: () => void;
   raidPhase?: RaidPhase;
   raidData?: RaidExecuteResponse | null;
   raidAttacker?: CityBuilding | null;
   raidDefender?: CityBuilding | null;
   onRaidPhaseComplete?: (phase: RaidPhase) => void;
-  onLandmarkClick?: () => void;
+  /** Camera focus on a fixed world position (e.g. the plaza monument); dims the buildings. */
+  focusPos?: [number, number, number] | null;
+  /** Rendered at the plaza centre, in plaza-local coordinates (inside the scaled plaza group with the SF map). */
+  plazaCenter?: ReactNode;
   rabbitSighting?: number | null;
   onRabbitCaught?: () => void;
   rabbitCinematic?: boolean;
@@ -1997,33 +1961,275 @@ interface Props {
   wallpaperSpeed?: number;
   liveByLogin?: Map<string, LiveSession>;
   cityEnergy?: number;
+  onCompareCinematicEnd?: () => void;
+  onFlyMove?: (x: number, y: number, z: number, yaw: number, bank: number) => void;
+  flyPilotsRef?: React.MutableRefObject<Map<string, RemotePilot>>;
+  flyProjectilesRef?: React.MutableRefObject<Map<string, ActiveProjectile>>;
+  flySelfStateRef?: React.MutableRefObject<SelfPvpState>;
+  flySelfId?: string | null;
+  flyOnShoot?: (x: number, y: number, z: number, dirX: number, dirY: number, dirZ: number) => void;
+  flyOnReportHit?: (targetId: string) => void;
+  flyPvpEnabled?: boolean;
+  flyPendingRespawnRef?: React.MutableRefObject<PendingRespawn | null>;
+  onCameraMove?: (x: number, z: number, tx: number, tz: number) => void;
+  bossPreview?:
+    | { variant: BossVariant; mode: "static"; phase: BossPhase }
+    | { variant: BossVariant; mode: "live"; eventId?: string; maxHp?: number; serverAuthoritative?: boolean; tuning?: import("@/lib/events/schema").BossTuning }
+    | null;
+  flyBossStateRef?: React.MutableRefObject<import("@/lib/useFlyPresence").BossLiveState>;
+  flyEngageBoss?: (maxHp: number) => void;
+  flySendBossHit?: (kind: "boss" | "minion") => void;
+  flySendBossSelfHit?: () => void;
+  /**
+   * A camera that isn't the city's: a film's rig (the trailer studio). It
+   * replaces the orbit controls, hides the labels and clicks like the intro,
+   * and `skyHour` drives the time of day from it. `embedded` fills the parent
+   * instead of the viewport.
+   */
+  rig?: ReactNode;
+  skyHour?: () => number;
+  embedded?: boolean;
+  /** A film's extra light at night: the ambient fill times this (1: as the city is). */
+  filmLight?: number;
 }
 
-// Dynamically adjust scene exposure based on city energy (devs coding)
-function CityExposure({ cityEnergy }: { cityEnergy: number }) {
-  const gl = useThree((s) => s.gl);
-  const targetRef = useRef(1.3);
-  targetRef.current = 0.4 + 0.9 * Math.min(1, cityEnergy); // 0.4 at sleep, 1.3 at full
+const _SRGB = THREE.SRGBColorSpace;
+
+/**
+ * Sun / Moon + atmosphere driver — the new lighting core.
+ *
+ * Each frame it reads San Francisco's local time, derives the sun altitude, and
+ * samples a cinematic palette (night -> dawn -> day -> dusk). It then drives the
+ * directional light (sun/moon), ambient, hemisphere, fog, background and tone
+ * mapping exposure, and publishes a shared `skyState` the building shader and
+ * sky dome consume — so the whole city moves through a real day/night cycle.
+ *
+ * `forceHour` (0..24) overrides the time for previewing (?hour=).
+ */
+const SUN_DIST = 4000; // light distance from the scene centre
+
+function SunRig({ forceHour, hourAt, light = 1 }: { forceHour?: number; hourAt?: () => number; light?: number }) {
+  const { scene, gl, camera } = useThree();
+  const dirRef = useRef<THREE.DirectionalLight>(null);
+  const ambRef = useRef<THREE.AmbientLight>(null);
+  const hemiRef = useRef<THREE.HemisphereLight>(null);
+  const targetObj = useMemo(() => new THREE.Object3D(), []);
 
   useFrame(() => {
-    const current = gl.toneMappingExposure;
-    const target = targetRef.current;
-    if (Math.abs(current - target) > 0.001) {
-      gl.toneMappingExposure += (target - current) * 0.02;
+    const { dir, altitudeDeg } = sunPosition(new Date(), hourAt ? hourAt() : forceHour);
+    const p = samplePalette(altitudeDeg);
+    // A film can let more light into the night (the ambient fill, and the exposure a little).
+    const ambient = p.ambientStrength * light;
+    const hemi = p.hemiStrength * light;
+
+    if (dirRef.current) {
+      const light = dirRef.current;
+      light.color.setRGB(p.sunColor[0], p.sunColor[1], p.sunColor[2], _SRGB);
+      light.intensity = p.sunStrength;
+      // Shine from the sun/moon direction toward the scene centre (no shadows).
+      light.position.set(dir[0] * SUN_DIST, dir[1] * SUN_DIST, dir[2] * SUN_DIST);
     }
+    if (ambRef.current) {
+      ambRef.current.color.setRGB(p.ambientColor[0], p.ambientColor[1], p.ambientColor[2], _SRGB);
+      ambRef.current.intensity = ambient;
+    }
+    if (hemiRef.current) {
+      hemiRef.current.color.setRGB(p.hemiSky[0], p.hemiSky[1], p.hemiSky[2], _SRGB);
+      hemiRef.current.groundColor.setRGB(p.hemiGround[0], p.hemiGround[1], p.hemiGround[2], _SRGB);
+      hemiRef.current.intensity = hemi;
+    }
+
+    // Fog (created by the <fog> element) — animate color + distance.
+    const fog = scene.fog as THREE.Fog | null;
+    if (fog) {
+      fog.color.setRGB(p.fogColor[0], p.fogColor[1], p.fogColor[2], _SRGB);
+      // Above ~2 km (zooming out over the Bay) the fog and the clip planes open
+      // up with altitude, like a map: from high up the whole region reads.
+      const lift = 1 + Math.max(0, camera.position.y - 2000) / 1400;
+      fog.near = p.fogNear * lift;
+      fog.far = p.fogFar * lift;
+      const persp = camera as THREE.PerspectiveCamera;
+      const far = Math.max(16000, fog.far * 1.25);
+      const near = Math.max(6, camera.position.y / 500);
+      if (Math.abs(persp.far - far) > 50 || Math.abs(persp.near - near) > 0.5) {
+        persp.far = far;
+        persp.near = near;
+        persp.updateProjectionMatrix();
+      }
+    }
+    // Background base (the sky dome covers most of it; this fills any gap).
+    if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
+    scene.background.setRGB(p.bg[0], p.bg[1], p.bg[2], _SRGB);
+
+    gl.toneMappingExposure = p.exposure * (1 + (light - 1) * 0.4);
+
+    // Publish for the building shader + sky dome.
+    const s = skyState;
+    s.sunDir = dir;
+    s.sunColor = p.sunColor;
+    s.sunStrength = p.sunStrength;
+    s.ambientColor = p.ambientColor;
+    s.ambientStrength = ambient;
+    s.hemiSky = p.hemiSky;
+    s.hemiGround = p.hemiGround;
+    s.hemiStrength = hemi;
+    s.skyTop = p.skyTop;
+    s.skyHorizon = p.skyHorizon;
+    s.nightFactor = p.nightFactor;
+    s.ready = true;
   });
 
+  return (
+    <>
+      <primitive object={targetObj} />
+      <ambientLight ref={ambRef} />
+      <hemisphereLight ref={hemiRef} />
+      <directionalLight ref={dirRef} target={targetObj} />
+    </>
+  );
+}
+
+const SKY_VERT = /* glsl */ `
+  varying vec3 vDir;
+  void main() {
+    vDir = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const SKY_FRAG = /* glsl */ `
+  uniform vec3 uTop;
+  uniform vec3 uHorizon;
+  uniform float uNight;
+  varying vec3 vDir;
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  void main() {
+    vec3 d = normalize(vDir);
+    float t = smoothstep(-0.12, 0.55, d.y);
+    vec3 col = mix(uHorizon, uTop, t);
+    // sparse stars on the upper sky, only at night
+    if (d.y > 0.04 && uNight > 0.01) {
+      vec2 uv = floor((d.xz / (d.y + 0.25)) * 90.0);
+      float h = hash(uv);
+      float star = smoothstep(0.992, 1.0, h);
+      col += star * uNight * (0.5 + 0.5 * hash(uv + 3.7));
+    }
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+/** Gradient sky dome (+ night stars) that follows the camera and recolors by time. */
+function DynamicSky() {
+  const matRef = useRef<THREE.ShaderMaterial>(null);
+  const meshRef = useRef<THREE.Mesh>(null);
+  const uniforms = useMemo(
+    () => ({ uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uNight: { value: 1 } }),
+    [],
+  );
+  useFrame(({ camera }) => {
+    if (meshRef.current) meshRef.current.position.copy(camera.position);
+    const s = skyState;
+    uniforms.uTop.value.setRGB(s.skyTop[0], s.skyTop[1], s.skyTop[2], _SRGB);
+    uniforms.uHorizon.value.setRGB(s.skyHorizon[0], s.skyHorizon[1], s.skyHorizon[2], _SRGB);
+    uniforms.uNight.value = s.nightFactor;
+  });
+  return (
+    <mesh ref={meshRef} scale={[14000, 14000, 14000]} renderOrder={-1} frustumCulled={false}>
+      <sphereGeometry args={[1, 32, 16]} />
+      <shaderMaterial
+        ref={matRef}
+        uniforms={uniforms}
+        vertexShader={SKY_VERT}
+        fragmentShader={SKY_FRAG}
+        side={THREE.BackSide}
+        depthWrite={false}
+        depthTest={false}
+        fog={false}
+      />
+    </mesh>
+  );
+}
+
+// Each sighting maps 1:1 to a generated spawn anchor (sighting N → plazas[N-1]).
+// The SF layout emits exactly one park-centroid spawn per sighting, already
+// ordered near → far, so the mapping is a straight index.
+const RABBIT_PLAZA_INDICES = [0, 1, 2, 3, 4];
+
+// ?lights=0: hides every point light (landmark glows) to measure their cost on phones.
+function NoPointLights() {
+  const scene = useThree((st) => st.scene);
+  useFrame(() => {
+    scene.traverse((o) => { if ((o as THREE.PointLight).isPointLight && o.visible) o.visible = false; });
+  });
   return null;
 }
 
-// Plaza indices for rabbit sightings (progressively further from center)
-const RABBIT_PLAZA_INDICES = [1, 2, 4, 7, 10]; // plazas[1]=slot3, [2]=slot7, [4]=slot18, [7]=slot42, [10]=slot75
+export default function CityCanvas({ buildings, plazas, decorations, river, bridges, sfMap, flyMode, flyVehicle, onExitFly, onCollect, themeIndex, onHud, onPause, focusedBuilding, focusedBuildingB, accentColor, onClearFocus, onBuildingClick, onFocusInfo, flyPauseSignal, flyHasOverlay, flyStartPaused, isMobile, onJoystickState, flyBoostActive, flyBrakeActive, skyAds, onAdClick, onAdViewed, introMode, onIntroEnd, perfMode = "high", onPerfDecline, raidPhase, raidData, raidAttacker, raidDefender, onRaidPhaseComplete, focusPos, plazaCenter, rabbitSighting, onRabbitCaught, rabbitCinematic, onRabbitCinematicEnd, rabbitCinematicTarget, ghostPreviewLogin, holdRise, celebrationActive, wallpaperMode, wallpaperSpeed, liveByLogin, cityEnergy, onCompareCinematicEnd, onFlyMove, flyPilotsRef, flyProjectilesRef, flySelfStateRef, flySelfId, flyOnShoot, flyOnReportHit, flyPvpEnabled, flyPendingRespawnRef, onCameraMove, bossPreview, flyBossStateRef, flyEngageBoss, flySendBossHit, flySendBossSelfHit, rig, skyHour, embedded, filmLight }: Props) {
+  const [isCompareCinematicPlaying, setIsCompareCinematicPlaying] = useState(false);
+  const prevComparePairRef = useRef<string>("");
 
-export default function CityCanvas({ buildings, plazas, decorations, river, bridges, flyMode, flyVehicle, onExitFly, onCollect, themeIndex, onHud, onPause, focusedBuilding, focusedBuildingB, accentColor, onClearFocus, onBuildingClick, onFocusInfo, flyPauseSignal, flyHasOverlay, flyStartPaused, skyAds, onAdClick, onAdViewed, introMode, onIntroEnd, raidPhase, raidData, raidAttacker, raidDefender, onRaidPhaseComplete, onLandmarkClick, rabbitSighting, onRabbitCaught, rabbitCinematic, onRabbitCinematicEnd, rabbitCinematicTarget, ghostPreviewLogin, holdRise, celebrationActive, wallpaperMode, wallpaperSpeed, liveByLogin, cityEnergy }: Props) {
+  // During PvP, every city interaction is suppressed — clicks must only
+  // shoot. Ads and the founder spire would otherwise pause flight or
+  // open overlays.
+  const blockCityClicks = flyMode && flyPvpEnabled === true;
+
+  useEffect(() => {
+    // Determine if we just entered a new comparison
+    if (focusedBuilding && focusedBuildingB) {
+      const pairId = `${focusedBuilding}-${focusedBuildingB}`;
+      if (prevComparePairRef.current !== pairId) {
+        setIsCompareCinematicPlaying(true);
+        prevComparePairRef.current = pairId;
+      }
+    } else {
+      setIsCompareCinematicPlaying(false);
+      prevComparePairRef.current = "";
+    }
+  }, [focusedBuilding, focusedBuildingB]);
+
+  const compareWinner = useMemo(() => {
+    if (!focusedBuilding || !focusedBuildingB) return null;
+    const bA = buildings.find(b => b.login.toLowerCase() === focusedBuilding.toLowerCase());
+    const bB = buildings.find(b => b.login.toLowerCase() === focusedBuildingB.toLowerCase());
+    if (!bA || !bB) return null;
+    return bA.contributions >= bB.contributions ? bA : bB;
+  }, [buildings, focusedBuilding, focusedBuildingB]);
   const t = THEMES[themeIndex] ?? THEMES[0];
   const showPerf = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("perf");
-  const [dpr, setDpr] = useState(1);
-  const [bloomEnabled, setBloomEnabled] = useState(false);
+  // Time of day is fixed at 20h for launch (we don't want the city in daylight
+  // yet). ?hour=14 still overrides for previewing.
+  const skyForceHour = useMemo(() => {
+    const DEFAULT_HOUR = 20;
+    if (typeof window === "undefined") return DEFAULT_HOUR;
+    const h = new URLSearchParams(window.location.search).get("hour");
+    if (h == null) return DEFAULT_HOUR;
+    const n = parseFloat(h);
+    return Number.isFinite(n) ? ((n % 24) + 24) % 24 : DEFAULT_HOUR;
+  }, []);
+  // Quality tier is decided before the canvas mounts (device heuristics or the
+  // user's pinned preference) and stays fixed for the whole session — swapping
+  // bloom/DPR mid-flight visibly changes the city's look, which was especially
+  // jarring during the intro flyover. The PerformanceMonitor below only
+  // *reports* sustained frame drops so the HUD can suggest switching to low;
+  // the user makes the call via the perf toggle.
+  const lowPerf = perfMode === "low";
+  // Graphics A/B flags for measuring phones (?logdepth=0|1, ?dpr=1, ?bloom=0, ?smaa=0).
+  // Log depth writes depth per pixel, which turns off the hidden-surface
+  // removal of phone GPUs: off by default on touch devices (2x fps on an
+  // iPhone 15). near 6 / far 16000 stays precise enough without it.
+  const gfx = useMemo(() => {
+    const q = typeof window === "undefined" ? null : new URLSearchParams(window.location.search);
+    const dprParam = Number(q?.get("dpr"));
+    const touch = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+    const logDepthParam = q?.get("logdepth");
+    return {
+      logDepth: logDepthParam ? logDepthParam !== "0" : !touch,
+      dpr: Number.isFinite(dprParam) && dprParam > 0 ? Math.min(3, dprParam) : null,
+      bloom: q?.get("bloom") !== "0",
+      smaa: q?.get("smaa") !== "0",
+      noLights: q?.get("lights") === "0",
+    };
+  }, []);
+  const dpr = gfx.dpr ?? (lowPerf ? 0.75 : 1.25);
   const flyPosRef = useRef(new THREE.Vector3());
 
   const cityRadius = useMemo(() => {
@@ -2034,31 +2240,68 @@ export default function CityCanvas({ buildings, plazas, decorations, river, brid
     }
     return max;
   }, [buildings]);
+  // Sky ads, fireworks and fly coins stay over the SF core (its edge sits at
+  // ~13.5k); only the flight boundary follows the whole Bay Area city.
+  const skyRadius = sfMap ? Math.min(cityRadius, 13500) : cityRadius;
+
+  // San Francisco mode: camera + controls frame the downtown (Financial District)
+  // The intro flyover ends on the plaza centre (the town monument).
+  const introTarget = useMemo<[number, number]>(() => {
+    const [x, , z] = plazaCenterWorld(sfMap?.downtown);
+    return [x, z];
+  }, [sfMap]);
+
+  const sfHome = useMemo(() => {
+    if (!sfMap) return null;
+    const [dx, dz] = sfMap.downtown;
+    return {
+      target: [dx, 70, dz] as [number, number, number],
+      camPos: [dx - 500, 1700, dz + 850] as [number, number, number],
+      maxDistance: 36000, // the whole Bay Area from above
+    };
+  }, [sfMap]);
 
   return (
     <Canvas
-      camera={{ position: [400, 450, 600], fov: 55, near: 0.5, far: 4000 }}
+      shadows={false}
+      camera={{ position: sfHome ? sfHome.camPos : [-400, 450, -600], fov: 55, near: sfHome ? 6 : 0.5, far: sfHome ? 16000 : 15000 }}
       dpr={dpr}
-      gl={{ antialias: false, powerPreference: "high-performance", toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.3 }}
-      style={{ position: "fixed", inset: 0, width: "100vw", height: "100vh" }}
+      gl={{ antialias: false, powerPreference: "high-performance", toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.3, logarithmicDepthBuffer: gfx.logDepth }}
+      style={embedded ? { position: "absolute", inset: 0 } : { position: "fixed", inset: 0, width: "100vw", height: "100vh" }}
     >
       {showPerf && <Stats />}
-      <CityExposure cityEnergy={cityEnergy ?? 1} />
+      {gfx.noLights && <NoPointLights />}
+      {/* SunRig owns exposure in SF; CityExposure only drives the theme previews. */}
+      {!sfHome && <CityExposure cityEnergy={cityEnergy ?? 1} />}
       <PerformanceMonitor
-        onIncline={() => { setDpr(1.25); setBloomEnabled(true); }}
-        onDecline={() => { setDpr(0.75); setBloomEnabled(false); }}
+        onDecline={() => {
+          // Intro/cinematics are worst-case load — not a fair benchmark.
+          if (introMode || rabbitCinematic) return;
+          onPerfDecline?.();
+        }}
       />
-      <fog attach="fog" args={[t.fogColor, t.fogNear, t.fogFar]} key={`fog-${themeIndex}`} />
+      <fog attach="fog" args={[sfHome ? "#0b1622" : t.fogColor, sfHome ? 1100 : t.fogNear, sfHome ? 6500 : t.fogFar * 0.8]} key={`fog-${themeIndex}-${sfHome ? "sf" : "n"}`} />
 
-      <ambientLight intensity={t.ambientIntensity * 3} color={t.ambientColor} />
-      <directionalLight position={t.sunPos} intensity={t.sunIntensity * 3.5} color={t.sunColor} />
-      <directionalLight position={t.fillPos} intensity={t.fillIntensity * 3} color={t.fillColor} />
-      <hemisphereLight args={[t.hemiSky, t.hemiGround, t.hemiIntensity * 3.5]} key={`hemi-${themeIndex}`} />
+      {/* Theme lighting (non-SF) */}
+      {!sfHome && (
+        <>
+          <ThemeLights theme={t} themeIndex={themeIndex} />
+        </>
+      )}
 
-      <SkyDome key={`sky-${themeIndex}`} stops={t.sky} />
-      <ThemeSkyFX key={`sky-fx-${themeIndex}`} themeIndex={themeIndex as 0 | 1 | 2 | 3} theme={t} />
+      {/* San Francisco — real day/night cycle driven by SF local time. SunRig
+          drives all lighting + fog + exposure; DynamicSky is the gradient sky. */}
+      {sfHome && (
+        <>
+          <SunRig forceHour={skyForceHour} hourAt={skyHour} light={filmLight} />
+          <DynamicSky />
+        </>
+      )}
+      {!sfHome && <ThemeSkyFX key={`sky-fx-${themeIndex}`} themeIndex={themeIndex as 0 | 1 | 2 | 3} theme={t} />}
 
-      {introMode && <IntroFlyover onEnd={onIntroEnd ?? (() => { })} />}
+      {introMode && (sfMap
+        ? <IntroColdOpen buildings={buildings} onEnd={onIntroEnd ?? (() => { })} />
+        : <IntroFlyover onEnd={onIntroEnd ?? (() => { })} lookScale={1} target={introTarget} />)}
 
       {rabbitCinematic && rabbitCinematicTarget != null && (
         <RabbitFlyover
@@ -2068,13 +2311,50 @@ export default function CityCanvas({ buildings, plazas, decorations, river, brid
         />
       )}
 
-      {wallpaperMode ? (
+      {rig ?? (wallpaperMode ? (
         <WallpaperOrbitScene speed={wallpaperSpeed ?? 0.08} />
       ) : (
         <>
           {!introMode && !rabbitCinematic && !flyMode && (!raidPhase || raidPhase === "idle" || raidPhase === "preview") && (
-            <OrbitScene buildings={buildings} focusedBuilding={focusedBuilding ?? null} focusedBuildingB={focusedBuildingB} />
+            <OrbitScene buildings={buildings} focusedBuilding={focusedBuilding ?? null} focusedBuildingB={focusedBuildingB} focusPosition={focusPos} isCompareCinematicPlaying={isCompareCinematicPlaying} onCameraMove={onCameraMove} homeTarget={sfHome?.target ?? null} maxDistance={sfHome?.maxDistance} />
           )}
+
+          {isCompareCinematicPlaying && focusedBuilding && focusedBuildingB && (() => {
+            const bA = buildings.find((b) => b.login.toLowerCase() === focusedBuilding.toLowerCase());
+            const bB = buildings.find((b) => b.login.toLowerCase() === focusedBuildingB.toLowerCase());
+            if (bA && bB) {
+              return (
+                <CompareCinematic
+                  buildingA={bA}
+                  buildingB={bB}
+                  controlsRef={{ current: null }} // Let the cinematic own the camera completely while running
+                  onEnd={() => {
+                    setIsCompareCinematicPlaying(false);
+                    onCompareCinematicEnd?.();
+                  }}
+                />
+              );
+            }
+            return null;
+          })()}
+
+          {!isCompareCinematicPlaying && compareWinner && focusedBuildingB && (() => {
+            const bA = buildings.find((b) => b.login.toLowerCase() === focusedBuilding?.toLowerCase());
+            const bB = buildings.find((b) => b.login.toLowerCase() === focusedBuildingB.toLowerCase());
+            if (bA && bB) {
+              return (
+                <>
+                  <LocalizedFireworks
+                    originX={compareWinner.position[0]}
+                    originY={compareWinner.height}
+                    originZ={compareWinner.position[2]}
+                  />
+                  <CompareSplitScreen buildingA={bA} buildingB={bB} />
+                </>
+              );
+            }
+            return null;
+          })()}
 
           {raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && (
             <RaidSequence3D
@@ -2088,18 +2368,68 @@ export default function CityCanvas({ buildings, plazas, decorations, river, brid
 
           {!introMode && flyMode && (
             <>
-              <AirplaneFlight onExit={onExitFly} onHud={onHud ?? (() => { })} onPause={onPause ?? (() => { })} pauseSignal={flyPauseSignal} hasOverlay={flyHasOverlay} startPaused={flyStartPaused} vehicleType={flyVehicle} posRef={flyPosRef} cityRadius={cityRadius} />
-              <SkyCollectibles playerPosRef={flyPosRef} accentColor={accentColor ?? "#6090e0"} onCollect={onCollect ?? (() => { })} cityRadius={cityRadius} />
+              <VehicleFlight onExit={onExitFly} onHud={onHud ?? (() => { })} onPause={onPause ?? (() => { })} pauseSignal={flyPauseSignal} hasOverlay={flyHasOverlay} startPaused={flyStartPaused} vehicleType={flyVehicle} posRef={flyPosRef} cityRadius={cityRadius} isMobile={isMobile} onJoystickState={onJoystickState} boostActive={flyBoostActive} brakeActive={flyBrakeActive} onFlyMove={onFlyMove} onShoot={flyOnShoot} canShoot={flyPvpEnabled === true} pendingRespawnRef={flyPendingRespawnRef} selfStateRef={flySelfStateRef} />
+              <SkyCollectibles playerPosRef={flyPosRef} accentColor={accentColor ?? "#6090e0"} onCollect={onCollect ?? (() => { })} cityRadius={skyRadius} sfMap={sfMap} buildings={buildings} />
             </>
           )}
+
+          {/* Remote pilots visible in both explore and fly mode */}
+          {flyPilotsRef && <RemotePilots pilotsRef={flyPilotsRef} selfPosRef={flyPosRef} />}
+
+          {/* PvP projectile swarm (only in fly mode) */}
+          {flyMode && flyProjectilesRef && flyPilotsRef && flySelfStateRef && flyOnReportHit && (
+            <ProjectileSwarm
+              projectilesRef={flyProjectilesRef}
+              pilotsRef={flyPilotsRef}
+              selfStateRef={flySelfStateRef}
+              selfId={flySelfId ?? null}
+              reportHit={flyOnReportHit}
+            />
+          )}
         </>
+      ))}
+
+      {!sfMap && <Ground key={`ground-${themeIndex}`} color={t.groundColor} grid1={t.grid1} grid2={t.grid2} />}
+      {sfMap && <SFMapLayers sfMap={sfMap} />}
+
+      {(() => {
+        // The civic plaza holds one thing: the Town of the week monument.
+        // Built-in layout: the origin. SF map: downtown, at plaza scale.
+        if (!sfMap) return <group position={[0, 0, 0]}>{plazaCenter}</group>;
+        return (
+          <group position={[sfMap.downtown[0], 0, sfMap.downtown[1]]} scale={SF_PLAZA_SCALE}>
+            {plazaCenter}
+          </group>
+        );
+      })()}
+
+      {/* Boss Invasion:
+            ?boss=X                  → live event (BossEvent: shoot, damage, attacks, victory)
+            ?boss=X&bossPhase=N      → static preview at phase N (just the visual)  */}
+      {bossPreview && bossPreview.mode === "static" && (
+        <BossPreview
+          variant={bossPreview.variant}
+          phase={bossPreview.phase}
+          position={[0, 800, 0]}
+          scale={15}
+          rotationY={bossPreview.variant === "duck" ? Math.PI : 0}
+        />
+      )}
+      {bossPreview && bossPreview.mode === "live" && (
+        <BossEvent
+          variant={bossPreview.variant}
+          projectilesRef={flyProjectilesRef}
+          serverAuthoritative={bossPreview.serverAuthoritative}
+          maxHp={bossPreview.maxHp}
+          tuning={bossPreview.tuning}
+          bossStateRef={flyBossStateRef}
+          engageBoss={flyEngageBoss}
+          sendBossHit={flySendBossHit}
+          sendBossSelfHit={flySendBossSelfHit}
+        />
       )}
 
-      <Ground key={`ground-${themeIndex}`} color={t.groundColor} grid1={t.grid1} grid2={t.grid2} />
-
-      <FounderSpire onClick={onLandmarkClick ?? (() => { })} />
-
-      {!wallpaperMode && celebrationActive && <CelebrationEffect cityRadius={cityRadius} />}
+      {!wallpaperMode && celebrationActive && <CelebrationEffect cityRadius={skyRadius} />}
 
       {!wallpaperMode && rabbitSighting && rabbitSighting >= 1 && rabbitSighting <= 5 && (() => {
         const plazaIdx = RABBIT_PLAZA_INDICES[rabbitSighting - 1];
@@ -2128,38 +2458,43 @@ export default function CityCanvas({ buildings, plazas, decorations, river, brid
       ))}
 
       <CityScene
-        buildings={buildings}
-        colors={t.building}
-        focusedBuilding={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidDefender?.login ?? focusedBuilding) : focusedBuilding}
-        focusedBuildingB={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : focusedBuildingB}
-        hideEffectsFor={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : null}
-        accentColor={t.building.accent}
-        onBuildingClick={onBuildingClick}
-        onFocusInfo={onFocusInfo}
-        introMode={introMode}
-        flyMode={flyMode}
-        ghostPreviewLogin={ghostPreviewLogin}
-        holdRise={holdRise}
-        liveByLogin={liveByLogin}
-        cityEnergy={cityEnergy}
-      />
+          buildings={buildings}
+          colors={t.building}
+          focusedBuilding={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidDefender?.login ?? focusedBuilding) : focusedBuilding}
+          focusedBuildingB={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : focusedBuildingB}
+          hideEffectsFor={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : null}
+          accentColor={t.building.accent}
+          onBuildingClick={blockCityClicks ? undefined : onBuildingClick}
+          onFocusInfo={onFocusInfo}
+          introMode={introMode || !!rig}
+          filmMode={!!rig}
+          flyMode={flyMode}
+          ghostPreviewLogin={ghostPreviewLogin}
+          holdRise={holdRise}
+          liveByLogin={liveByLogin}
+          cityEnergy={cityEnergy}
+          dimAll={!!focusPos}
+          lowPerf={lowPerf}
+        />
 
-      <ComparePath
-        buildings={buildings}
-        focusedBuilding={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidDefender?.login ?? focusedBuilding ?? null) : (focusedBuilding ?? null)}
-        focusedBuildingB={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : (focusedBuildingB ?? null)}
-        accentColor={t.building.accent}
-      />
+      {!isCompareCinematicPlaying && (!focusedBuilding || !focusedBuildingB) && (
+        <ComparePath
+          buildings={buildings}
+          focusedBuilding={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidDefender?.login ?? focusedBuilding ?? null) : (focusedBuilding ?? null)}
+          focusedBuildingB={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : (focusedBuildingB ?? null)}
+          accentColor={t.building.accent}
+        />
+      )}
 
       <InstancedDecorations items={decorations} roadMarkingColor={t.roadMarkingColor} sidewalkColor={t.sidewalkColor} />
 
       {!wallpaperMode && skyAds && skyAds.length > 0 && (
         <>
-          <SkyAds ads={skyAds} cityRadius={cityRadius} flyMode={flyMode} onAdClick={onAdClick} onAdViewed={onAdViewed} />
+          <SkyAds ads={skyAds} cityRadius={skyRadius} flyMode={flyMode} onAdClick={blockCityClicks ? undefined : onAdClick} onAdViewed={onAdViewed} />
           <BuildingAds
             ads={skyAds}
             buildings={buildings}
-            onAdClick={onAdClick}
+            onAdClick={blockCityClicks ? undefined : onAdClick}
             onAdViewed={onAdViewed}
             focusedBuilding={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidDefender?.login ?? focusedBuilding) : focusedBuilding}
             focusedBuildingB={raidPhase && raidPhase !== "idle" && raidPhase !== "preview" && raidPhase !== "share" && raidPhase !== "done" ? (raidAttacker?.login ?? null) : focusedBuildingB}
@@ -2167,14 +2502,21 @@ export default function CityCanvas({ buildings, plazas, decorations, river, brid
         </>
       )}
 
-      {bloomEnabled && (
+      {!lowPerf && (gfx.bloom || gfx.smaa) && (
         <EffectComposer multisampling={0}>
-          <Bloom
-            mipmapBlur
-            luminanceThreshold={1}
-            luminanceSmoothing={0.3}
-            intensity={1.2 * Math.max(0.1, cityEnergy ?? 1)}
-          />
+          {/* NOTE: N8AO removed — it reconstructs positions from the depth buffer
+              and does not support the renderer's logarithmicDepthBuffer (needed for
+              the huge near:0.5 / far:15000 range), which produced warped windows. */}
+          {/* Glow for the lit contribution cells — the signature pop/halo. */}
+          {gfx.bloom ? (
+            <Bloom
+              mipmapBlur
+              luminanceThreshold={0.5}
+              luminanceSmoothing={0.45}
+              intensity={1.5 * Math.max(0.25, cityEnergy ?? 1)}
+            />
+          ) : <></>}
+          {gfx.smaa ? <SMAA /> : <></>}
         </EffectComposer>
       )}
     </Canvas>

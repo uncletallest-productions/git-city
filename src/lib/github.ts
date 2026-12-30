@@ -1,3 +1,15 @@
+import { SPONSORS } from "./sponsors/registry";
+import {
+  calcDepthV2, calcHeight, calcHeightV2, calcLitPercentageV2, calcWidthV2, hashStr,
+  inferDistrict, isV2Dev, precomputeCentrality, resolveNorms, seededRandom,
+  type LayoutNorms,
+} from "./city-layout-core";
+import { generateSFCityLayout } from "./city-sf-layout";
+
+// Layout maths live in worker-safe modules; re-exported for existing imports.
+export { computeLayoutNorms, hashStr, seededRandom, inferDistrict, type LayoutNorms } from "./city-layout-core";
+export { selectPlacedDevelopers } from "./city-sf-layout";
+
 // ─── Types ───────────────────────────────────────────────────
 
 export interface DeveloperRecord {
@@ -41,6 +53,8 @@ export interface DeveloperRecord {
   xp_total?: number;
   xp_level?: number;
   xp_github?: number;
+  // Economy
+  pixels_spent?: number; // wallets.lifetime_spent — cumulative pixel sink
   // Game fields
   achievements?: string[];
   kudos_count?: number;
@@ -49,7 +63,29 @@ export interface DeveloperRecord {
   app_streak?: number;
   raid_xp?: number;
   active_raid_tag?: { attacker_login: string; tag_style: string; expires_at: string } | null;
+  active_drop?: { id: string; rarity: string; points: number; max_pulls: number; pull_count: number; expires_at: string } | null;
   rabbit_completed?: boolean;
+  // Leagues
+  invited?: boolean; // league member who hasn't joined yet: drawn faded
+  active_league_crown?: LeagueCrown | null;
+  // City lot: the fixed address the SF layout places this building on.
+  lot?: CityLot | null;
+}
+
+/** A fixed address on the map (city_lots row). w/d cap the building's footprint. */
+export interface CityLot {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  downtown: boolean;
+}
+
+export interface LeagueCrown {
+  league_slug: string;
+  league_name: string;
+  week_start: string;
+  expires_at: string;
 }
 
 export interface TopRepo {
@@ -61,6 +97,12 @@ export interface TopRepo {
 
 export interface CityBuilding {
   login: string;
+  // Precomputed lowercase login. Lots of code paths (live presence, raycast
+  // resolution, focus lookup) need this and were calling `.toLowerCase()`
+  // inside per-frame or per-heartbeat loops over all 80k buildings. Caching
+  // it on the building once at layout time eliminates a tidal wave of
+  // ephemeral strings.
+  loginLower: string;
   rank: number;
   contributions: number;
   total_stars: number;
@@ -82,9 +124,14 @@ export interface CityBuilding {
   current_week_kudos_given: number;
   current_week_kudos_received: number;
   active_raid_tag?: { attacker_login: string; tag_style: string; expires_at: string } | null;
+  active_drop?: { id: string; rarity: string; points: number; max_pulls: number; pull_count: number; expires_at: string } | null;
   rabbit_completed: boolean;
   xp_total: number;
   xp_level: number;
+  invited?: boolean;
+  /** Filler with no developer behind it (a preview town): drawn, but no name tag. */
+  unlabeled?: boolean;
+  active_league_crown?: LeagueCrown | null;
   district?: string;
   district_chosen?: boolean;
   position: [number, number, number];
@@ -155,131 +202,6 @@ const BLOCK_FOOTPRINT_Z = BLOCK_SIZE * LOT_D + (BLOCK_SIZE - 1) * ALLEY_W; // 4*
 
 const RIVER_MARGIN = 8;      // Margin on each side of the river
 
-const MAX_BUILDING_HEIGHT = 600;
-const MIN_BUILDING_HEIGHT = 35;
-const HEIGHT_RANGE = MAX_BUILDING_HEIGHT - MIN_BUILDING_HEIGHT; // 565
-
-function calcHeight(
-  contributions: number,
-  totalStars: number,
-  publicRepos: number,
-  maxContrib: number,
-  maxStars: number,
-): { height: number; composite: number } {
-  const effMaxC = Math.min(maxContrib, 20_000);
-  const effMaxS = Math.min(maxStars, 200_000);
-
-  // Normalize to 0-1 (can exceed 1 for outliers)
-  const cNorm = contributions / Math.max(1, effMaxC);
-  const sNorm = totalStars / Math.max(1, effMaxS);
-  const rNorm = Math.min(publicRepos / 200, 1);
-
-  // Power curves — exponent < 1 compresses, > 0.5 gives more contrast than sqrt
-  const cScore = Math.pow(Math.min(cNorm, 3), 0.55);   // contributions (allow up to 3x max)
-  const sScore = Math.pow(Math.min(sNorm, 3), 0.45);   // stars (more generous curve)
-  const rScore = Math.pow(rNorm, 0.5);                   // repos
-
-  // Weights: contributions dominate, but stars matter a lot
-  const composite = cScore * 0.55 + sScore * 0.35 + rScore * 0.10;
-
-  const height = Math.min(MAX_BUILDING_HEIGHT, MIN_BUILDING_HEIGHT + composite * HEIGHT_RANGE);
-  return { height, composite };
-}
-
-// ─── V2 Detection & Formulas ────────────────────────────────
-
-function isV2Dev(dev: DeveloperRecord): boolean {
-  return (dev.contributions_total ?? 0) > 0;
-}
-
-function calcHeightV2(
-  dev: DeveloperRecord,
-  maxContribV2: number,
-  maxStars: number,
-): { height: number; composite: number } {
-  const contribs = dev.contributions_total! > 0 ? dev.contributions_total! : dev.contributions;
-
-  const cNorm = contribs / Math.max(1, Math.min(maxContribV2, 50_000));
-  const sNorm = dev.total_stars / Math.max(1, Math.min(maxStars, 200_000));
-  const prNorm = ((dev.total_prs ?? 0) + (dev.total_reviews ?? 0)) / 5_000;
-  const extNorm = (dev.repos_contributed_to ?? 0) / 100;
-  const fNorm = Math.log10(Math.max(1, dev.followers ?? 0)) / Math.log10(50_000);
-
-  // Consistency: years active / account age
-  const accountAgeYears = Math.max(1,
-    (Date.now() - new Date(dev.account_created_at || dev.created_at).getTime()) / (365.25 * 24 * 60 * 60 * 1000)
-  );
-  const yearsActive = dev.contribution_years?.length || 1;
-  const consistencyRaw = (yearsActive / accountAgeYears) * Math.min(1, contribs / (accountAgeYears * 200));
-  const consistencyNorm = Math.min(1, consistencyRaw);
-
-  const cScore = Math.pow(Math.min(cNorm, 3), 0.55);
-  const sScore = Math.pow(Math.min(sNorm, 3), 0.45);
-  const prScore = Math.pow(Math.min(prNorm, 2), 0.5);
-  const extScore = Math.pow(Math.min(extNorm, 2), 0.5);
-  const fScore = Math.pow(Math.min(fNorm, 2), 0.5);
-  const cnsScore = Math.pow(consistencyNorm, 0.6);
-
-  const composite =
-    cScore  * 0.35 +
-    sScore  * 0.20 +
-    prScore * 0.15 +
-    extScore * 0.10 +
-    cnsScore * 0.10 +
-    fScore  * 0.10;
-
-  const height = Math.min(MAX_BUILDING_HEIGHT, MIN_BUILDING_HEIGHT + composite * HEIGHT_RANGE);
-  return { height, composite };
-}
-
-function calcWidthV2(dev: DeveloperRecord): number {
-  const repoNorm = Math.min(1, dev.public_repos / 200);
-  const langNorm = Math.min(1, (dev.language_diversity ?? 1) / 10);
-  const topStarNorm = Math.min(1, (dev.top_repos?.[0]?.stars ?? 0) / 50_000);
-
-  const score =
-    Math.pow(repoNorm, 0.5) * 0.50 +
-    Math.pow(langNorm, 0.6) * 0.30 +
-    Math.pow(topStarNorm, 0.4) * 0.20;
-
-  const jitter = (seededRandom(hashStr(dev.github_login)) - 0.5) * 4;
-  return Math.round(14 + score * 24 + jitter);
-}
-
-function calcDepthV2(dev: DeveloperRecord): number {
-  const extNorm = Math.min(1, (dev.repos_contributed_to ?? 0) / 100);
-  const orgNorm = Math.min(1, (dev.organizations_count ?? 0) / 10);
-  const prNorm = Math.min(1, (dev.total_prs ?? 0) / 1_000);
-  const ratioNorm = (dev.followers ?? 0) > 0
-    ? Math.min(1, ((dev.followers ?? 0) / Math.max(1, dev.following ?? 1)) / 10)
-    : 0;
-
-  const score =
-    Math.pow(extNorm, 0.5) * 0.40 +
-    Math.pow(orgNorm, 0.5) * 0.25 +
-    Math.pow(prNorm, 0.5) * 0.20 +
-    Math.pow(ratioNorm, 0.5) * 0.15;
-
-  const jitter = (seededRandom(hashStr(dev.github_login) + 99) - 0.5) * 4;
-  return Math.round(12 + score * 20 + jitter);
-}
-
-function calcLitPercentageV2(dev: DeveloperRecord): number {
-  const activeDaysNorm = Math.min(1, (dev.active_days_last_year ?? 0) / 300);
-  const streakNorm = Math.min(1, (dev.current_streak ?? 0) / 100);
-
-  const avgPerYear = (dev.contributions_total ?? 0) / Math.max(1, dev.contribution_years?.length ?? 1);
-  const trendRaw = avgPerYear > 0 ? dev.contributions / avgPerYear : 1;
-  const trendNorm = Math.min(2, Math.max(0, trendRaw)) / 2;
-
-  const score =
-    activeDaysNorm * 0.60 +
-    streakNorm * 0.25 +
-    trendNorm * 0.15;
-
-  return 0.05 + score * 0.90;
-}
-
 export interface CityRiver {
   x: number;
   width: number;
@@ -304,39 +226,12 @@ export interface DistrictZone {
 
 const RIVER_WIDTH = 40;
 
-function precomputeComposites(
-  devs: DeveloperRecord[],
-  maxContrib: number,
-  maxStars: number,
-  maxContribV2: number,
-): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const dev of devs) {
-    const { composite } = isV2Dev(dev)
-      ? calcHeightV2(dev, maxContribV2, maxStars)
-      : calcHeight(dev.contributions, dev.total_stars, dev.public_repos, maxContrib, maxStars);
-    map.set(dev.github_login, composite);
-  }
-  return map;
-}
-
 // ─── District Layout ────────────────────────────────────────
 
-export const DISTRICT_NAMES: Record<string, string> = {
-  downtown: 'Downtown',
-  frontend: 'Frontend', backend: 'Backend', fullstack: 'Full Stack',
-  mobile: 'Mobile', data_ai: 'Data & AI', devops: 'DevOps & Cloud',
-  security: 'Security', gamedev: 'GameDev', vibe_coder: 'Vibe Coder',
-  creator: 'Creator',
-};
-
-export const DISTRICT_COLORS: Record<string, string> = {
-  downtown: '#fbbf24',
-  frontend: '#3b82f6', backend: '#ef4444', fullstack: '#a855f7',
-  mobile: '#22c55e', data_ai: '#06b6d4', devops: '#f97316',
-  security: '#dc2626', gamedev: '#ec4899', vibe_coder: '#8b5cf6',
-  creator: '#eab308',
-};
+// Display maps live in lib/districts (lightweight, OG-image safe); re-exported
+// here so existing imports keep working.
+export { DISTRICT_NAMES, DISTRICT_COLORS } from './districts';
+import { DISTRICT_NAMES, DISTRICT_COLORS } from './districts';
 
 export const DISTRICT_DESCRIPTIONS: Record<string, string> = {
   downtown: 'The elite core. Top 50 devs by global rank.',
@@ -352,23 +247,6 @@ export const DISTRICT_DESCRIPTIONS: Record<string, string> = {
   creator: 'Open-source tools and content.',
 };
 
-const LANGUAGE_TO_DISTRICT: Record<string, string> = {
-  TypeScript: 'frontend', JavaScript: 'frontend', CSS: 'frontend',
-  HTML: 'frontend', SCSS: 'frontend', Vue: 'frontend', Svelte: 'frontend',
-  Java: 'backend', Go: 'backend', Rust: 'backend', 'C#': 'backend',
-  PHP: 'backend', Ruby: 'backend', Elixir: 'backend', C: 'backend',
-  'C++': 'backend', Assembly: 'backend', Verilog: 'backend', VHDL: 'backend',
-  Python: 'data_ai', 'Jupyter Notebook': 'data_ai', R: 'data_ai', Julia: 'data_ai',
-  Swift: 'mobile', Kotlin: 'mobile', Dart: 'mobile', 'Objective-C': 'mobile',
-  HCL: 'devops', Shell: 'devops', Dockerfile: 'devops', Nix: 'devops',
-  GDScript: 'gamedev', Lua: 'gamedev',
-};
-
-export function inferDistrict(lang: string | null): string {
-  if (!lang) return 'fullstack';
-  return LANGUAGE_TO_DISTRICT[lang] ?? 'fullstack';
-}
-
 function localBlockAxisPos(idx: number, footprint: number): number {
   if (idx === 0) return 0;
   const abs = Math.abs(idx);
@@ -376,24 +254,70 @@ function localBlockAxisPos(idx: number, footprint: number): number {
   return sign * (abs * footprint + abs * STREET_W);
 }
 
-export function generateCityLayout(devs: DeveloperRecord[]): {
+// ─── San Francisco map asset (baked from OSM by scripts/bake-sf-map.mjs) ──
+export interface SFMapAsset {
+  meta: {
+    attribution: string;
+    origin: [number, number];
+    bounds: [number, number, number, number];
+    downtown: [number, number];
+    goldenGate: [[number, number], [number, number]];
+    count: number;
+  };
+  footprints: number[]; // flat [x, z, cap] * N (meters)
+  roads: { c: number; p: number[] }[];
+  parks: { p: number[] }[];
+  coast: { p: number[] }[];
+  market: number[] | null;
+  landMask?: { res: number; data: string };
+}
+
+// Geometry handed to the renderer to draw streets/water/parks/landmarks.
+export interface SFRenderMap {
+  attribution: string;
+  bounds: [number, number, number, number];
+  downtown: [number, number];
+  goldenGate: [[number, number], [number, number]];
+  roads: { c: number; p: number[] }[];
+  parks: { p: number[] }[];
+  coast: { p: number[] }[];
+  market: number[] | null;
+  landMask?: { res: number; data: string };
+  // Grid road tiles (Kenney): flat [x, z, lenAlong, width, horizontal?1:0] per straight,
+  // and flat [x, z, size] per crossroad. Axis-aligned so the tiles fit cleanly.
+  roadStraights?: number[];
+  roadCrosses?: number[];
+}
+
+export interface CityLayout {
   buildings: CityBuilding[];
   plazas: CityPlaza[];
   decorations: CityDecoration[];
-  river: CityRiver;
+  river: CityRiver | null;
   bridges: CityBridge[];
   districtZones: DistrictZone[];
-} {
+  sfMap?: SFRenderMap;
+}
+
+export function generateCityLayout(
+  devs: DeveloperRecord[],
+  sfMap?: SFMapAsset,
+  baseNorms?: LayoutNorms,
+  pinned?: ReadonlySet<string>,
+): CityLayout {
+  if (sfMap) return generateSFCityLayout(devs, sfMap, baseNorms, pinned);
   const buildings: CityBuilding[] = [];
   const plazas: CityPlaza[] = [];
   const decorations: CityDecoration[] = [];
   const districtZones: DistrictZone[] = [];
-  const maxContrib = devs.reduce((max, d) => Math.max(max, d.contributions), 1);
-  const maxStars = devs.reduce((max, d) => Math.max(max, d.total_stars), 1);
-  const maxContribV2 = devs.reduce((max, d) => Math.max(max, d.contributions_total ?? 0), 1);
 
   // ── 1. Group by district, sort within each, concat in priority order ──
-  const composites = precomputeComposites(devs, maxContrib, maxStars, maxContribV2);
+  const { norms, composites } = resolveNorms(devs, baseNorms);
+  const { maxContrib, maxStars, maxContribV2 } = norms;
+  // Centrality blends GitHub + game engagement (XP, customizations, time, spend).
+  // It drives proximity to the center: higher = closer.
+  const centrality = precomputeCentrality(devs, composites, norms);
+  const score = (login: string) => centrality.get(login) ?? 0;
 
   const DISTRICT_ORDER = [
     'backend', 'frontend', 'fullstack', 'data_ai', 'devops',
@@ -407,62 +331,44 @@ export function generateCityLayout(devs: DeveloperRecord[]): {
     districtGroups[did].push(dev);
   }
 
-  // Seeded shuffle for deterministic "random" order
-  function seededShuffle<T>(arr: T[], seed: number): T[] {
-    const result = [...arr];
-    for (let i = result.length - 1; i > 0; i--) {
-      const j = Math.floor(seededRandom(seed + i * 7919) * (i + 1));
-      [result[i], result[j]] = [result[j], result[i]];
-    }
-    return result;
-  }
-
-  // ── Extract top 50 global devs as "downtown" (center, around the spire) ──
+  // ── Extract top global devs as "downtown" (champions core at the center) ──
   const DOWNTOWN_COUNT = 50;
   const LOTS_PER_BLOCK = BLOCK_SIZE * BLOCK_SIZE; // 16
-  const allDevsSorted = [...devs].sort((a, b) =>
-    (composites.get(b.github_login) ?? 0) - (composites.get(a.github_login) ?? 0)
-  );
+  const allDevsSorted = [...devs].sort((a, b) => score(b.github_login) - score(a.github_login));
   const downtownDevs = allDevsSorted.slice(0, DOWNTOWN_COUNT);
   const downtownSet = new Set(downtownDevs.map(d => d.github_login));
 
-  for (let i = 0; i < downtownDevs.length; i += LOTS_PER_BLOCK) {
-    const end = Math.min(i + LOTS_PER_BLOCK, downtownDevs.length);
-    const slice = downtownDevs.slice(i, end);
-    const shuffled = seededShuffle(slice, hashStr('downtown') + i);
-    for (let j = 0; j < shuffled.length; j++) downtownDevs[i + j] = shuffled[j];
-  }
+  // Downtown devs stay sorted by centrality (biggest first = center of spiral)
 
   const downtownOverride = new Set(downtownDevs.map(d => d.github_login));
 
-  // ── Per-district dev arrays (sorted by composite, block-shuffled, minus downtown) ──
+  // ── Per-district dev arrays (sorted by centrality, minus downtown) ──
+  // Highest centrality first so the wedge fill places them nearest the center.
+  const byCentralityDesc = (a: DeveloperRecord, b: DeveloperRecord) =>
+    score(b.github_login) - score(a.github_login);
   const districtDevArrays: { did: string; devs: DeveloperRecord[] }[] = [];
   for (const did of DISTRICT_ORDER) {
     const group = districtGroups[did];
     if (!group || group.length === 0) continue;
     const filtered = group.filter(d => !downtownSet.has(d.github_login));
     if (filtered.length === 0) continue;
-    // Full shuffle: organic mix of tall and short buildings
-    districtDevArrays.push({ did, devs: seededShuffle(filtered, hashStr(did)) });
+    districtDevArrays.push({ did, devs: filtered.sort(byCentralityDesc) });
   }
   for (const [did, group] of Object.entries(districtGroups)) {
     if (!DISTRICT_ORDER.includes(did)) {
       const filtered = group.filter(d => !downtownSet.has(d.github_login));
       if (filtered.length === 0) continue;
-      districtDevArrays.push({ did, devs: seededShuffle(filtered, hashStr(did)) });
+      districtDevArrays.push({ did, devs: filtered.sort(byCentralityDesc) });
     }
   }
 
   // ── 2. Place blocks on a GLOBAL axis-aligned grid ──
-  // Downtown spiral at center, each district spiral at an offset.
-  // occupiedCells prevents any overlap.
+  // Downtown champions core at the center; districts fan out as angular wedges
+  // (angle = district identity, radius = merit). occupiedCells prevents overlap.
   const BLOCK_STEP_X = BLOCK_FOOTPRINT_X + STREET_W; // 173
   const BLOCK_STEP_Z = BLOCK_FOOTPRINT_Z + STREET_W; // 149
   const RIVER_Z_THRESHOLD = BLOCK_STEP_Z / 2;
   const RIVER_PUSH = RIVER_WIDTH + 2 * RIVER_MARGIN - STREET_W;
-
-  // Distance (in grid cells) from center to district spiral origins
-  const DISTRICT_GRID_RADIUS = 4;
 
   const occupiedCells = new Set<string>();
   let globalDevIndex = 0;
@@ -514,6 +420,7 @@ export function generateCityLayout(devs: DeveloperRecord[]): {
 
       buildings.push({
         login: dev.github_login,
+        loginLower: dev.github_login.toLowerCase(),
         rank: dev.rank ?? globalDevIndex + i + 1,
         contributions: (dev.contributions_total && dev.contributions_total > 0) ? dev.contributions_total : dev.contributions,
         total_stars: dev.total_stars,
@@ -535,9 +442,12 @@ export function generateCityLayout(devs: DeveloperRecord[]): {
         current_week_kudos_given: (dev as unknown as Record<string, unknown>).current_week_kudos_given as number ?? 0,
         current_week_kudos_received: (dev as unknown as Record<string, unknown>).current_week_kudos_received as number ?? 0,
         active_raid_tag: (dev as unknown as Record<string, unknown>).active_raid_tag as CityBuilding["active_raid_tag"] ?? null,
+        active_drop: null,
         rabbit_completed: (dev as unknown as Record<string, unknown>).rabbit_completed as boolean ?? false,
         xp_total: (dev as unknown as Record<string, unknown>).xp_total as number ?? 0,
         xp_level: (dev as unknown as Record<string, unknown>).xp_level as number ?? 1,
+        invited: dev.invited ?? false,
+        active_league_crown: dev.active_league_crown ?? null,
         district: did,
         district_chosen: (dev as unknown as Record<string, unknown>).district_chosen as boolean ?? false,
         position: [posX, 0, posZ],
@@ -663,16 +573,108 @@ export function generateCityLayout(devs: DeveloperRecord[]): {
     }
   }
 
-  // ── A) Downtown: spiral at grid (0, 0) ──
-  placeSpiralCluster(downtownDevs, 0, 0, true);
+  // ── Helper: place one block at an exact grid cell (wedge layout) ──
+  function placeBlockAtCell(gx: number, gz: number, blockDevs: DeveloperRecord[]) {
+    occupiedCells.add(`${gx},${gz}`);
+    let [blockCX, blockCZ] = gridToWorld(gx, gz);
+    if (blockCZ > RIVER_Z_THRESHOLD) blockCZ += RIVER_PUSH;
+    const jitterSeed = globalBlockSeed * 10000;
+    blockCX += (seededRandom(jitterSeed) - 0.5) * 6;
+    blockCZ += (seededRandom(jitterSeed + 7777) - 0.5) * 6;
+    placeBlockContent(blockCX, blockCZ, blockDevs, globalBlockSeed);
+    allBlocks.push({ cx: blockCX, cz: blockCZ, gx, gz });
+    globalBlockSeed++;
+  }
 
-  // ── B) Districts: spiral at offset grid positions ──
-  for (let di = 0; di < districtDevArrays.length; di++) {
-    const angle = (di / districtDevArrays.length) * Math.PI * 2 - Math.PI / 2;
-    // Snap district origin to global grid
-    const ogx = Math.round(Math.cos(angle) * DISTRICT_GRID_RADIUS);
-    const ogz = Math.round(Math.sin(angle) * DISTRICT_GRID_RADIUS);
-    placeSpiralCluster(districtDevArrays[di].devs, ogx, ogz, true);
+  // ── Helper: angle = district, radius = merit ──
+  // Walk grid cells outward from the center. Each free cell joins the district
+  // wedge its angle falls into and receives that district's next-best block
+  // (already sorted by centrality), so top devs land on the innermost cells.
+  function placeWedgeFill(
+    wedges: { did: string; devs: DeveloperRecord[]; start: number; end: number }[],
+  ) {
+    const queues = wedges
+      .map(w => {
+        const blocks: DeveloperRecord[][] = [];
+        for (let i = 0; i < w.devs.length; i += LOTS_PER_BLOCK) {
+          blocks.push(w.devs.slice(i, i + LOTS_PER_BLOCK));
+        }
+        return { start: w.start, end: w.end, blocks, ptr: 0 };
+      })
+      .filter(q => q.blocks.length > 0);
+    if (queues.length === 0) return;
+
+    const hasRemaining = (q: typeof queues[number]) => q.ptr < q.blocks.length;
+
+    function pickQueue(theta: number): number {
+      // Primary: the wedge whose angular range contains theta.
+      for (let i = 0; i < queues.length; i++) {
+        if (theta >= queues[i].start && theta < queues[i].end && hasRemaining(queues[i])) return i;
+      }
+      // Overflow (wedge already drained): nearest wedge still holding blocks.
+      let best = -1, bestDist = Infinity;
+      for (let i = 0; i < queues.length; i++) {
+        if (!hasRemaining(queues[i])) continue;
+        const mid = (queues[i].start + queues[i].end) / 2;
+        let d = Math.abs(theta - mid);
+        if (d > Math.PI) d = Math.PI * 2 - d;
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      return best;
+    }
+
+    // Incremental square-spiral walk from the center, outward (matches spiralCoord).
+    let sx = 0, sy = 0, sdx = 1, sdy = 0, segLen = 1, segPassed = 0, turns = 0;
+    const totalBlocks = queues.reduce((n, q) => n + q.blocks.length, 0);
+    const maxGuard = (totalBlocks + occupiedCells.size) * 8 + 1000;
+    let placed = 0, guard = 0;
+    while (placed < totalBlocks && guard++ < maxGuard) {
+      const gx = sx, gz = sy;
+      // advance spiral state for the next iteration
+      sx += sdx; sy += sdy; segPassed++;
+      if (segPassed === segLen) {
+        segPassed = 0;
+        const t = sdx; sdx = -sdy; sdy = t;
+        turns++;
+        if (turns % 2 === 0) segLen++;
+      }
+      if (occupiedCells.has(`${gx},${gz}`)) continue;
+      let theta = Math.atan2(gz, gx);
+      if (theta < 0) theta += Math.PI * 2;
+      const qi = pickQueue(theta);
+      if (qi < 0) break;
+      placeBlockAtCell(gx, gz, queues[qi].blocks[queues[qi].ptr++]);
+      placed++;
+    }
+  }
+
+  // ── Reserve grid cells for landmarks ──
+  // E.Arcade: grid(1, -1)
+  occupiedCells.add("1,-1");
+  // FounderSpire: grid(3, 0)
+  occupiedCells.add("3,0");
+  // Sponsored landmarks (dynamic)
+  for (const s of SPONSORS) occupiedCells.add(`${s.gridX},${s.gridZ}`);
+
+  // ── A) Downtown: champions core at grid (0, 0) — top global by centrality ──
+  placeSpiralCluster(downtownDevs, 0, 0, false);
+
+  // ── B) Districts as angular wedges: angle = identity, radius = merit ──
+  // Each wedge's angle is proportional to its block count, so the disc fills
+  // evenly and every wedge reaches a similar outer radius (no holes/lopsiding).
+  const totalDistrictBlocks = districtDevArrays.reduce(
+    (n, d) => n + Math.ceil(d.devs.length / LOTS_PER_BLOCK), 0,
+  );
+  if (totalDistrictBlocks > 0) {
+    const wedges: { did: string; devs: DeveloperRecord[]; start: number; end: number }[] = [];
+    let acc = 0;
+    for (const { did, devs: ddevs } of districtDevArrays) {
+      const start = (acc / totalDistrictBlocks) * Math.PI * 2;
+      acc += Math.ceil(ddevs.length / LOTS_PER_BLOCK);
+      const end = (acc / totalDistrictBlocks) * Math.PI * 2;
+      wedges.push({ did, devs: ddevs, start, end });
+    }
+    placeWedgeFill(wedges);
   }
 
   // ── Road markings between adjacent blocks (global grid) ──
@@ -787,6 +789,11 @@ export function generateCityLayout(devs: DeveloperRecord[]): {
   return { buildings, plazas, decorations, river, bridges, districtZones };
 }
 
+// ─── San Francisco layout ───────────────────────────────────
+// Devs on real SF building footprints. Size-aware greedy placement by merit
+// (top centrality -> nearest downtown), rejecting footprints on roads / inside
+// parks / in the downtown landmark plaza. Building dimensions stay stat-driven.
+
 // ─── Building Dimensions (reusable for shop preview) ────────
 
 export function calcBuildingDims(
@@ -824,15 +831,3 @@ export function calcBuildingDims(
 
 // ─── Utilities (kept for Building3D seeded variance) ─────────
 
-export function hashStr(str: string): number {
-  let h = 0;
-  for (let i = 0; i < str.length; i++) {
-    h = (h * 31 + str.charCodeAt(i)) | 0;
-  }
-  return Math.abs(h);
-}
-
-export function seededRandom(seed: number): number {
-  const s = (seed * 16807) % 2147483647;
-  return (s - 1) / 2147483646;
-}

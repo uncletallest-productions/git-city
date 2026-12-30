@@ -6,6 +6,7 @@ import * as THREE from "three";
 import type { CityBuilding } from "@/lib/github";
 import type { BuildingColors } from "./CityCanvas";
 import { wasAdPointerConsumed } from "./SkyAds";
+import { SMASH_SLOTS, type SmashStore } from "@/lib/league-city/smash";
 
 // ─── Atlas Constants (must match Building3D.tsx) ───────────────
 const ATLAS_SIZE = 2048;
@@ -21,6 +22,9 @@ const vertexShader = /* glsl */ `
   attribute float aRise;
   attribute vec4 aTint;
   attribute float aLive;
+  attribute float aInvited;
+  // The building this instance belongs to (a broken building's columns carry its index).
+  attribute float aOwner;
 
   varying vec2 vUv;
   varying vec3 vNormal;
@@ -30,6 +34,10 @@ const vertexShader = /* glsl */ `
   varying float vInstanceId;
   varying vec4 vTint;
   varying float vLive;
+  varying float vInvited;
+  varying float vWorldY;
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
 
   void main() {
     vUv = uv;
@@ -38,6 +46,7 @@ const vertexShader = /* glsl */ `
     vUvSide = aUvSide;
     vTint = aTint;
     vLive = aLive;
+    vInvited = aInvited;
 
     // Rise animation: modulate Y position by aRise (0 = underground, 1 = full height)
     vec3 localPos = position;
@@ -45,9 +54,11 @@ const vertexShader = /* glsl */ `
 
     vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(localPos, 1.0);
     vViewPos = mvPos.xyz;
-    vInstanceId = float(gl_InstanceID);
+    vWorldY = (modelMatrix * instanceMatrix * vec4(localPos, 1.0)).y;
+    vInstanceId = aOwner;
 
     gl_Position = projectionMatrix * mvPos;
+    #include <logdepthbuf_vertex>
   }
 `;
 
@@ -63,6 +74,8 @@ const fragmentShader = /* glsl */ `
   uniform float uDimOpacity;
   uniform float uDimEmissive;
   uniform float uCityEnergy;
+  uniform float uInvitedOpacity;
+  uniform float uBuildTo;
 
   varying vec2 vUv;
   varying vec3 vNormal;
@@ -72,11 +85,18 @@ const fragmentShader = /* glsl */ `
   varying float vInstanceId;
   varying vec4 vTint;
   varying float vLive;
+  varying float vInvited;
+  varying float vWorldY;
+  #include <logdepthbuf_pars_fragment>
 
   void main() {
+    // Under construction: nothing above the floors built so far.
+    if (vWorldY > uBuildTo) discard;
     // Early discard: skip fragments fully inside fog (invisible anyway)
     float fogDepth = length(vViewPos);
     if (fogDepth > uFogFar) discard;
+    #include <logdepthbuf_fragment>
+
 
     vec3 absN = abs(vNormal);
     float isRoof = step(0.5, absN.y);
@@ -132,10 +152,14 @@ const fragmentShader = /* glsl */ `
     float emissiveMult = mix(1.0, mix(uDimEmissive, 1.0, isFocused), hasFocus);
     color *= emissiveMult * dimFactor;
 
-    // Screen-door transparency: discard pixels on non-focused buildings
+    // Screen-door transparency: discard pixels on non-focused buildings and on
+    // invited league members who haven't joined yet (a faded "ghost" building).
     // Uses 4x4 Bayer dithering for smooth look
     float isUnfocused = hasFocus * (1.0 - isFocused);
-    if (isUnfocused > 0.5) {
+    float opacity = 1.0;
+    if (isUnfocused > 0.5) opacity = uDimOpacity;
+    if (vInvited > 0.5) opacity = min(opacity, uInvitedOpacity);
+    if (opacity < 1.0) {
       int x = int(mod(gl_FragCoord.x, 4.0));
       int y = int(mod(gl_FragCoord.y, 4.0));
       int idx = x + y * 4;
@@ -149,7 +173,7 @@ const fragmentShader = /* glsl */ `
       else if (idx == 10) bayer = 0.0625; else if (idx == 11) bayer = 0.5625;
       else if (idx == 12) bayer = 0.9375; else if (idx == 13) bayer = 0.4375;
       else if (idx == 14) bayer = 0.8125; else bayer = 0.3125;
-      if (bayer > uDimOpacity) discard;
+      if (bayer > opacity) discard;
     }
 
     // Linear fog (reuse fogDepth from early discard)
@@ -165,6 +189,31 @@ const _matrix = new THREE.Matrix4();
 const _position = new THREE.Vector3();
 const _quaternion = new THREE.Quaternion();
 const _scale = new THREE.Vector3(1, 1, 1);
+const _hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+const _yaw = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+
+// ─── Smash ghost ───────────────────────────────────────────────
+// A broken building's original size: a thin outline of its full box, faint,
+// in the town's color, with a whisper of fill.
+
+const ghostVertex = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  }
+`;
+
+const ghostFragment = /* glsl */ `
+  uniform vec3 uColor;
+  varying vec2 vUv;
+  void main() {
+    vec2 e = min(vUv, 1.0 - vUv) / fwidth(vUv);
+    float edge = 1.0 - clamp(min(e.x, e.y) - 0.75, 0.0, 1.0);
+    gl_FragColor = vec4(uColor, edge * 0.6 + 0.025);
+  }
+`;
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -181,12 +230,13 @@ interface InstancedBuildingsProps {
   holdRise?: boolean;
   liveByLogin?: Map<string, unknown>;
   cityEnergy?: number;
-}
-
-// Rise animation tracking
-interface RiseState {
-  startTime: number;
-  idx: number;
+  dimAll?: boolean;
+  /** Drive-through destruction (rival towns): broken buildings draw as columns, with a ghost of what's missing. */
+  smash?: SmashStore;
+  /** The ghost's color (the town's side). */
+  ghostColor?: string;
+  /** A building going up (a film's): nothing is drawn above this world height, read every frame. */
+  buildTo?: { current: number };
 }
 
 const RISE_DURATION = 0.85; // seconds
@@ -195,6 +245,11 @@ const MAX_RISE_TOTAL = 4; // cap total stagger to 4s regardless of building coun
 // Module-level flag so the rise animation only plays once per session,
 // surviving component remounts caused by Next.js navigation.
 let hasPlayedRiseGlobal = false;
+
+/** A film (the reel studio) opens on the city already standing: no staggered rise on its first mount. */
+export function skipCityRise() {
+  hasPlayedRiseGlobal = true;
+}
 
 export default memo(function InstancedBuildings({
   buildings,
@@ -209,15 +264,24 @@ export default memo(function InstancedBuildings({
   holdRise,
   liveByLogin,
   cityEnergy = 1.0,
+  dimAll,
+  smash,
+  ghostColor = "#ffffff",
+  buildTo,
 }: InstancedBuildingsProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
+  const ghostRef = useRef<THREE.InstancedMesh>(null);
+  const smashVersion = useRef(-1);
   const count = buildings.length;
+  // With smash, every building owns SMASH_SLOTS more instances after the
+  // buildings, for its columns (hidden until it breaks).
+  const capacity = smash ? count * (1 + SMASH_SLOTS) : count;
 
-  // Lookup for login -> index (lowercased)
+  // Lookup for login -> index (uses precomputed loginLower)
   const loginToIdx = useMemo(() => {
     const map = new Map<string, number>();
     for (let i = 0; i < buildings.length; i++) {
-      map.set(buildings[i].login.toLowerCase(), i);
+      map.set(buildings[i].loginLower, i);
     }
     return map;
   }, [buildings]);
@@ -240,6 +304,8 @@ export default memo(function InstancedBuildings({
         uDimOpacity: { value: 0.6 },
         uDimEmissive: { value: 0.5 },
         uCityEnergy: { value: 1.0 },
+        uInvitedOpacity: { value: 0.35 },
+        uBuildTo: { value: 1e9 },
       },
       vertexShader,
       fragmentShader,
@@ -256,11 +322,13 @@ export default memo(function InstancedBuildings({
   }, [material, atlasTexture, colors.roof, colors.face]);
 
   // Per-instance attribute buffers
-  const { uvFrontData, uvSideData, riseData, tintData } = useMemo(() => {
-    const uvF = new Float32Array(count * 4);
-    const uvS = new Float32Array(count * 4);
-    const rise = new Float32Array(count);
-    const tint = new Float32Array(count * 4);
+  const { uvFrontData, uvSideData, riseData, tintData, invitedData, ownerData } = useMemo(() => {
+    const invited = new Float32Array(capacity);
+    const owner = new Float32Array(capacity);
+    const uvF = new Float32Array(capacity * 4);
+    const uvS = new Float32Array(capacity * 4);
+    const rise = new Float32Array(capacity).fill(1);
+    const tint = new Float32Array(capacity * 4);
     const _c = new THREE.Color();
 
     for (let i = 0; i < count; i++) {
@@ -287,6 +355,9 @@ export default memo(function InstancedBuildings({
       // Rise starts at 0 (will animate to 1)
       rise[i] = 0;
 
+      invited[i] = b.invited ? 1 : 0;
+      owner[i] = i;
+
       // Custom color tint (rgb = color, a = flag)
       if (b.custom_color) {
         _c.set(b.custom_color);
@@ -300,19 +371,34 @@ export default memo(function InstancedBuildings({
         tint[i * 4 + 2] = 0;
         tint[i * 4 + 3] = 0;
       }
+      for (let c = 0; c < capacity - count && c < SMASH_SLOTS; c++) {
+        const slot = count + i * SMASH_SLOTS + c;
+        invited[slot] = invited[i];
+        owner[slot] = i;
+        for (let k = 0; k < 4; k++) tint[slot * 4 + k] = tint[i * 4 + k];
+      }
     }
 
-    return { uvFrontData: uvF, uvSideData: uvS, riseData: rise, tintData: tint };
-  }, [buildings, count]);
+    return { uvFrontData: uvF, uvSideData: uvS, riseData: rise, tintData: tint, invitedData: invited, ownerData: owner };
+  }, [buildings, count, capacity]);
 
   // Live presence attribute (updated dynamically)
-  const liveData = useMemo(() => new Float32Array(count), [count]);
+  const liveData = useMemo(() => new Float32Array(capacity), [capacity]);
 
-  // Rise animation state
-  const risingRef = useRef<RiseState[]>([]);
+  // Rise animation state — zero-alloc model:
+  //   riseStartTime: when we first kicked off the staggered rise
+  //   staggerDelay : delay between successive buildings
+  //   firstActive  : lowest index whose rise has not yet completed (monotonic)
+  //   lastStarted  : index just past the latest building whose startTime has passed
+  // Because stagger times are monotonic and rise duration is constant, buildings
+  // finish in the order they started, so we never need a queue/array. Each
+  // frame we advance two integer cursors and update arr[i] only for the
+  // currently-rising window [firstActive, lastStarted). Allocates nothing.
+  const riseStartTime = useRef(-1);
+  const riseStaggerDelay = useRef(0);
+  const riseFirstActive = useRef(0);
+  const riseLastStarted = useRef(0);
   const riseInitialized = useRef(false);
-  // hasPlayedRise uses the module-level flag (hasPlayedRiseGlobal) so the
-  // animation survives component remounts from Next.js navigation.
   const holdRiseRef = useRef(holdRise);
   holdRiseRef.current = holdRise;
 
@@ -329,7 +415,9 @@ export default memo(function InstancedBuildings({
       _matrix.compose(_position, _quaternion, _scale);
       mesh.setMatrixAt(i, _matrix);
     }
+    for (let i = count; i < capacity; i++) mesh.setMatrixAt(i, _hidden);
     mesh.instanceMatrix.needsUpdate = true;
+    smashVersion.current = -1;
 
     // Force a bounding sphere that covers the entire city so raycaster coarse test always passes.
     // computeBoundingSphere() may not work correctly for InstancedMesh in all Three.js versions.
@@ -344,6 +432,8 @@ export default memo(function InstancedBuildings({
     const radius = Math.sqrt(maxDist * maxDist + maxHeight * maxHeight) + 100;
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, maxHeight / 2, 0), radius);
     mesh.boundingBox = null; // let Three.js recompute if needed
+    // The ghosts start hidden, so their own bounds would be a point: use the city's.
+    if (ghostRef.current) ghostRef.current.boundingSphere = mesh.boundingSphere.clone();
 
     // Set per-instance attributes
     const uvFrontAttr = new THREE.InstancedBufferAttribute(uvFrontData, 4);
@@ -351,6 +441,8 @@ export default memo(function InstancedBuildings({
     const riseAttr = new THREE.InstancedBufferAttribute(riseData, 1);
     riseAttr.setUsage(THREE.DynamicDrawUsage);
     const tintAttr = new THREE.InstancedBufferAttribute(tintData, 4);
+    const invitedAttr = new THREE.InstancedBufferAttribute(invitedData, 1);
+    const ownerAttr = new THREE.InstancedBufferAttribute(ownerData, 1);
 
     const liveAttr = new THREE.InstancedBufferAttribute(liveData, 1);
     liveAttr.setUsage(THREE.DynamicDrawUsage);
@@ -360,6 +452,8 @@ export default memo(function InstancedBuildings({
     mesh.geometry.setAttribute("aRise", riseAttr);
     mesh.geometry.setAttribute("aTint", tintAttr);
     mesh.geometry.setAttribute("aLive", liveAttr);
+    mesh.geometry.setAttribute("aInvited", invitedAttr);
+    mesh.geometry.setAttribute("aOwner", ownerAttr);
 
     if (hasPlayedRiseGlobal) {
       // Skip rise animation on return visits / subsequent updates
@@ -367,16 +461,19 @@ export default memo(function InstancedBuildings({
       for (let i = 0; i < count; i++) riseData[i] = 1;
       riseAttr.needsUpdate = true;
       riseInitialized.current = true;
-      risingRef.current = [];
+      riseFirstActive.current = count;
+      riseLastStarted.current = count;
     } else {
       // First mount this session: play the staggered rise animation
       hasPlayedRiseGlobal = true;
       riseInitialized.current = false;
-      risingRef.current = [];
+      riseStartTime.current = -1;
+      riseFirstActive.current = 0;
+      riseLastStarted.current = 0;
     }
 
-    mesh.count = count;
-  }, [buildings, count, uvFrontData, uvSideData, riseData, tintData, liveData]);
+    mesh.count = capacity;
+  }, [buildings, count, capacity, uvFrontData, uvSideData, riseData, tintData, invitedData, ownerData, liveData]);
 
   // Sync fog uniforms (only when values actually change, e.g. theme switch)
   // Also smoothly lerp cityEnergy uniform toward target value
@@ -384,17 +481,20 @@ export default memo(function InstancedBuildings({
   const lastFogFar = useRef(0);
   const cityEnergyRef = useRef(cityEnergy);
   cityEnergyRef.current = cityEnergy;
-  useFrame(({ scene, clock }) => {
+  useFrame(({ scene }) => {
     if (!material.uniforms) return;
     const fog = scene.fog as THREE.Fog | null;
-    if (!fog) return;
-    if (fog.near !== lastFogNear.current || fog.far !== lastFogFar.current) {
-      material.uniforms.uFogColor.value.copy(fog.color);
-      material.uniforms.uFogNear.value = fog.near;
-      material.uniforms.uFogFar.value = fog.far;
-      lastFogNear.current = fog.near;
-      lastFogFar.current = fog.far;
+    if (fog) {
+      if (fog.near !== lastFogNear.current || fog.far !== lastFogFar.current) {
+        material.uniforms.uFogColor.value.copy(fog.color);
+        material.uniforms.uFogNear.value = fog.near;
+        material.uniforms.uFogFar.value = fog.far;
+        lastFogNear.current = fog.near;
+        lastFogFar.current = fog.far;
+      }
     }
+
+    if (buildTo) material.uniforms.uBuildTo.value = buildTo.current;
 
     // Smooth lerp city energy (transition over ~5 seconds)
     const current = material.uniforms.uCityEnergy.value;
@@ -409,11 +509,18 @@ export default memo(function InstancedBuildings({
     if (!material.uniforms) return;
     const idA = focusedBuilding ? loginToIdx.get(focusedBuilding.toLowerCase()) : undefined;
     const idB = focusedBuildingB ? loginToIdx.get(focusedBuildingB.toLowerCase()) : undefined;
-    material.uniforms.uFocusedId.value = idA !== undefined ? idA : -1.0;
+    // dimAll: set focusedId to a value that matches no building, but hasFocus=true so all dim
+    material.uniforms.uFocusedId.value = dimAll ? 999999.0 : (idA !== undefined ? idA : -1.0);
     material.uniforms.uFocusedIdB.value = idB !== undefined ? idB : -1.0;
-  }, [focusedBuilding, focusedBuildingB, loginToIdx, material]);
+  }, [focusedBuilding, focusedBuildingB, dimAll, loginToIdx, material]);
 
-  // Update live presence glow
+  // Track which indices we previously lit so we can clear just those next
+  // pass — iterating the 80k building array on every heartbeat was 80k
+  // toLowerCase() calls plus 80k Map.has() probes per realtime tick, which
+  // is the GC firehose that ate frames once a handful of people came online.
+  const litIndicesRef = useRef<number[]>([]);
+
+  // Update live presence glow (O(live count), not O(buildings))
   useEffect(() => {
     const mesh = meshRef.current;
     if (!mesh) return;
@@ -421,15 +528,26 @@ export default memo(function InstancedBuildings({
     if (!liveAttr) return;
     const arr = liveAttr.array as Float32Array;
 
-    for (let i = 0; i < count; i++) {
-      const login = buildings[i].login.toLowerCase();
-      // Creator gets an overdriven glow (1.5 overshoots the mix, extra bright)
-      arr[i] = liveByLogin?.has(login) ? (login === "srizzon" ? 1.5 : 1.0) : 0.0;
-    }
-    liveAttr.needsUpdate = true;
-  }, [liveByLogin, buildings, count]);
+    // Clear last frame's lit slots
+    const lit = litIndicesRef.current;
+    for (let i = 0; i < lit.length; i++) arr[lit[i]] = 0;
+    lit.length = 0;
 
-  // Rise animation + staggered init
+    if (liveByLogin && liveByLogin.size > 0) {
+      for (const login of liveByLogin.keys()) {
+        const key = login.toLowerCase();
+        const idx = loginToIdx.get(key);
+        if (idx === undefined) continue;
+        // Creator gets an overdriven glow (1.5 overshoots the mix, extra bright)
+        arr[idx] = key === "srizzon" ? 1.5 : 1.0;
+        lit.push(idx);
+      }
+    }
+
+    liveAttr.needsUpdate = true;
+  }, [liveByLogin, loginToIdx]);
+
+  // Rise animation + staggered init (zero allocation per frame)
   useFrame(({ clock }) => {
     const mesh = meshRef.current;
     if (!mesh) return;
@@ -437,59 +555,204 @@ export default memo(function InstancedBuildings({
     // Hold rise animation until loading screen is done
     if (holdRiseRef.current) return;
 
-    // Initialize rise animation queue (staggered)
     const now = clock.elapsedTime;
+
+    // First tick after init: lock in the start time + stagger
     if (!riseInitialized.current) {
       riseInitialized.current = true;
-      const staggerDelay = Math.min(0.003, MAX_RISE_TOTAL / Math.max(1, count));
-      const queue: RiseState[] = [];
-      for (let i = 0; i < count; i++) {
-        queue.push({
-          startTime: now + i * staggerDelay,
-          idx: i,
-        });
-      }
-      risingRef.current = queue;
+      riseStartTime.current = now;
+      riseStaggerDelay.current = Math.min(0.003, MAX_RISE_TOTAL / Math.max(1, count));
+      riseFirstActive.current = 0;
+      riseLastStarted.current = 0;
     }
 
-    // Early exit if nothing is rising (avoids array allocation per frame)
-    const rising = risingRef.current;
-    if (rising.length === 0) return;
+    // Nothing rising anymore (everyone reached t=1)
+    if (riseFirstActive.current >= count) return;
 
     const riseAttr = mesh.geometry.getAttribute("aRise") as THREE.InstancedBufferAttribute;
     if (!riseAttr) return;
     const arr = riseAttr.array as Float32Array;
 
-    // Process rising buildings
-    let anyChanged = false;
-    const nextRising: RiseState[] = [];
+    const startTime = riseStartTime.current;
+    const stagger = riseStaggerDelay.current;
+    const elapsedSinceRise = now - startTime;
 
-    for (let r = 0; r < rising.length; r++) {
-      const state = rising[r];
-      const elapsed = now - state.startTime;
-      if (elapsed < 0) {
-        // Not started yet - keep this and all remaining in queue
-        for (let j = r; j < rising.length; j++) {
-          nextRising.push(rising[j]);
-        }
-        break;
-      }
-      const progress = Math.min(1, elapsed / RISE_DURATION);
-      // Ease-out cubic
-      const t = 1 - Math.pow(1 - progress, 3);
-      arr[state.idx] = t;
-      anyChanged = true;
+    // Advance lastStarted: every building whose startTime has passed is in the window.
+    // Monotonic stagger means a single while-loop covers any new starters this tick.
+    let lastStarted = riseLastStarted.current;
+    while (lastStarted < count && elapsedSinceRise >= lastStarted * stagger) {
+      lastStarted++;
+    }
+    riseLastStarted.current = lastStarted;
 
-      if (progress < 1) {
-        nextRising.push(state);
-      }
+    let wrote = false;
+
+    // Lock in finished buildings (monotonic — once locked, never revisited).
+    let firstActive = riseFirstActive.current;
+    while (firstActive < lastStarted) {
+      const localElapsed = elapsedSinceRise - firstActive * stagger;
+      if (localElapsed < RISE_DURATION) break;
+      arr[firstActive] = 1;
+      firstActive++;
+      wrote = true;
+    }
+    riseFirstActive.current = firstActive;
+
+    // Update only the currently-animating window [firstActive, lastStarted).
+    for (let i = firstActive; i < lastStarted; i++) {
+      const localElapsed = elapsedSinceRise - i * stagger;
+      const progress = localElapsed / RISE_DURATION;
+      // Ease-out cubic: 1 - (1-p)^3
+      const one = 1 - progress;
+      arr[i] = 1 - one * one * one;
+      wrote = true;
     }
 
-    risingRef.current = nextRising;
-
-    if (anyChanged) {
+    if (wrote) {
       riseAttr.needsUpdate = true;
     }
+  });
+
+  // ─── Smash: broken buildings as columns ────────────────────────
+  // A broken building hides its box and draws its standing columns in its
+  // slots after the buildings, each showing its share of the windows; the
+  // ghost mesh draws the rest up to full height. Only the buildings that
+  // changed are rewritten.
+
+  // Building index → smash target (and back).
+  const smashMap = useMemo(() => {
+    const toTarget = new Int32Array(count).fill(-1);
+    const toBuilding = new Map<number, number>();
+    if (smash) {
+      for (let i = 0; i < count; i++) {
+        const k = smash.index.get(buildings[i].loginLower);
+        if (k === undefined) continue;
+        toTarget[i] = k;
+        toBuilding.set(k, i);
+      }
+    }
+    return { toTarget, toBuilding };
+  }, [smash, buildings, count]);
+
+  const ghostGeo = useMemo(() => new THREE.BoxGeometry(1, 1, 1), []);
+  const ghostMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: { uColor: { value: new THREE.Color(ghostColor) } },
+        vertexShader: ghostVertex,
+        fragmentShader: ghostFragment,
+        transparent: true,
+        depthWrite: false,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  useEffect(() => {
+    ghostMat.uniforms.uColor.value.set(ghostColor);
+  }, [ghostMat, ghostColor]);
+  useEffect(
+    () => () => {
+      ghostGeo.dispose();
+      ghostMat.dispose();
+    },
+    [ghostGeo, ghostMat],
+  );
+  useEffect(() => {
+    const g = ghostRef.current;
+    if (!g) return;
+    for (let i = 0; i < count; i++) g.setMatrixAt(i, _hidden);
+    g.instanceMatrix.needsUpdate = true;
+  }, [smash, count]);
+
+  useFrame((_, dt) => {
+    const mesh = meshRef.current;
+    const ghost = ghostRef.current;
+    if (!smash || !mesh || !ghost) return;
+    const moving = smash.frame(performance.now(), Math.min(dt, 0.1));
+    const full = smash.version !== smashVersion.current;
+    if (!full && moving.size === 0) return;
+    smashVersion.current = smash.version;
+    const uvF = uvFrontData;
+    const uvS = uvSideData;
+
+    const write = (i: number, k: number) => {
+      const t = smash.targets[k];
+      const b = buildings[i];
+      const broken = smash.isBroken(k);
+      if (broken) {
+        mesh.setMatrixAt(i, _hidden);
+        // Just outside the full box, so it outlines the building without z-fighting its columns.
+        _position.set(b.position[0], b.height / 2, b.position[2]);
+        _scale.set(b.width + 0.6, b.height + 0.3, b.depth + 0.6);
+        ghost.setMatrixAt(i, _matrix.compose(_position, _quaternion, _scale));
+      } else {
+        ghost.setMatrixAt(i, _hidden);
+        _position.set(b.position[0], b.height / 2, b.position[2]);
+        _scale.set(b.width, b.height, b.depth);
+        mesh.setMatrixAt(i, _matrix.compose(_position, _quaternion, _scale));
+      }
+      const nx = t.xs.length - 1;
+      const nz = t.zs.length - 1;
+      const x0 = t.x - t.w / 2;
+      const z0 = t.z - t.d / 2;
+      for (let c = 0; c < SMASH_SLOTS; c++) {
+        const slot = count + i * SMASH_SLOTS + c;
+        const a = c % nx;
+        const bz = Math.floor(c / nx);
+        if (!broken || c >= nx * nz) {
+          mesh.setMatrixAt(slot, _hidden);
+          continue;
+        }
+        const shown = smash.shown[k * SMASH_SLOTS + c];
+        const lift = smash.drop[k * SMASH_SLOTS + c] * t.floorH;
+        const gone = smash.rows[k * SMASH_SLOTS + c] === 0 && shown < 0.4 && lift === 0;
+        const cx = x0 + ((t.xs[a] + t.xs[a + 1]) / 2) * t.w;
+        const cz = z0 + ((t.zs[bz] + t.zs[bz + 1]) / 2) * t.d;
+        const cw = (t.xs[a + 1] - t.xs[a]) * t.w;
+        const cd = (t.zs[bz + 1] - t.zs[bz]) * t.d;
+        // An emptied column is a low, crooked stump of rubble. A standing one
+        // floats `lift` above the ground while it falls into its gap.
+        const rows = gone ? 0.35 : shown;
+        const h = rows * t.floorH;
+        const jitter = gone ? ((c * 37 + i * 11) % 7) / 7 - 0.5 : 0;
+        _yaw.setFromAxisAngle(_up, jitter * 0.5);
+        if (h < 0.01) {
+          mesh.setMatrixAt(slot, _hidden);
+        } else {
+          _position.set(cx, lift + h / 2, cz);
+          _scale.set(cw * (gone ? 0.8 : 1), h, cd * (gone ? 0.8 : 1));
+          mesh.setMatrixAt(slot, _matrix.compose(_position, _yaw, _scale));
+        }
+        // The windows that are left are the upper ones: they ride down with the column.
+        const skip = gone ? 0 : (t.floors - rows) / ATLAS_COLS;
+        uvF[slot * 4 + 0] = uvF[i * 4 + 0] + t.xs[a] * uvF[i * 4 + 2];
+        uvF[slot * 4 + 1] = uvF[i * 4 + 1] + skip;
+        uvF[slot * 4 + 2] = (t.xs[a + 1] - t.xs[a]) * uvF[i * 4 + 2];
+        uvF[slot * 4 + 3] = rows / ATLAS_COLS;
+        uvS[slot * 4 + 0] = uvS[i * 4 + 0] + t.zs[bz] * uvS[i * 4 + 2];
+        uvS[slot * 4 + 1] = uvS[i * 4 + 1] + skip;
+        uvS[slot * 4 + 2] = (t.zs[bz + 1] - t.zs[bz]) * uvS[i * 4 + 2];
+        uvS[slot * 4 + 3] = rows / ATLAS_COLS;
+      }
+    };
+
+    if (full) {
+      for (let i = 0; i < count; i++) {
+        const k = smashMap.toTarget[i];
+        if (k >= 0) write(i, k);
+      }
+    } else {
+      for (const k of moving) {
+        const i = smashMap.toBuilding.get(k);
+        if (i !== undefined) write(i, k);
+      }
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    ghost.instanceMatrix.needsUpdate = true;
+    const fa = mesh.geometry.getAttribute("aUvFront") as THREE.InstancedBufferAttribute | undefined;
+    const sa = mesh.geometry.getAttribute("aUvSide") as THREE.InstancedBufferAttribute | undefined;
+    if (fa) fa.needsUpdate = true;
+    if (sa) sa.needsUpdate = true;
   });
 
   // ─── Click / Hover interaction (manual raycast, bypasses R3F events) ──
@@ -525,9 +788,15 @@ export default memo(function InstancedBuildings({
       raycasterRef.current.setFromCamera(pointerNDC.current, camera);
       const hits: THREE.Intersection[] = [];
       mesh.raycast(raycasterRef.current, hits);
+      // A broken building is its columns (slots after the buildings) and its
+      // ghost (one per building, same index): both click as the building.
+      ghostRef.current?.raycast(raycasterRef.current, hits);
       if (hits.length > 0) {
         hits.sort((a, b) => a.distance - b.distance);
-        if (hits[0].instanceId !== undefined) return hits[0].instanceId;
+        const id = hits[0].instanceId;
+        if (id === undefined) return null;
+        const n = buildingsRef.current.length;
+        return hits[0].object === mesh && id >= n ? Math.floor((id - n) / SMASH_SLOTS) : id;
       }
       return null;
     };
@@ -535,7 +804,7 @@ export default memo(function InstancedBuildings({
     const onPointerDown = (e: PointerEvent) => {
       if (introRef.current) return;
       if (wasAdPointerConsumed()) return;
-      if ((window as any).__spireClicked) return;
+      if ((window as any).__monumentClicked) return;
       const id = raycastInstance(e.clientX, e.clientY);
       if (id !== null && id < buildingsRef.current.length) {
         tapRef.current = { time: performance.now(), id, x: e.clientX, y: e.clientY };
@@ -567,7 +836,7 @@ export default memo(function InstancedBuildings({
         document.body.style.cursor = "auto";
         return;
       }
-      if ((window as any).__spireCursor) return;
+      if ((window as any).__monumentCursor) return;
       // Throttle hover raycast to ~8Hz
       const now = performance.now();
       if (now - lastMoveTime < 125) return;
@@ -599,10 +868,13 @@ export default memo(function InstancedBuildings({
   if (count === 0) return null;
 
   return (
-    <instancedMesh
-      ref={meshRef}
-      args={[geo, material, count]}
-      frustumCulled={false}
-    />
+    <>
+      <instancedMesh
+        ref={meshRef}
+        args={[geo, material, capacity]}
+        frustumCulled={false}
+      />
+      {smash && <instancedMesh ref={ghostRef} args={[ghostGeo, ghostMat, count]} frustumCulled={false} renderOrder={2} />}
+    </>
   );
 });

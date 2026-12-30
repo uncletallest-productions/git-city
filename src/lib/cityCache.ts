@@ -5,6 +5,8 @@ import type {
   CityRiver,
   CityBridge,
   DistrictZone,
+  SFRenderMap,
+  LayoutNorms,
 } from "@/lib/github";
 
 interface CityCache {
@@ -14,9 +16,11 @@ interface CityCache {
   river: CityRiver | null;
   bridges: CityBridge[];
   districtZones: DistrictZone[];
+  sfMap?: SFRenderMap | null;
   stats: { total_developers: number; total_contributions: number };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rawDevs: any[];
+  norms?: LayoutNorms;
   timestamp: number;
 }
 
@@ -35,7 +39,9 @@ export function getCityCache(): CityCache | null {
 }
 
 export function setCityCache(data: Omit<CityCache, "timestamp">) {
-  cache = { ...data, timestamp: Date.now() };
+  // Copies property descriptors, not values: rawDevs may be a lazy getter, and
+  // a spread would call it, decoding every developer record during load.
+  cache = Object.defineProperties({ timestamp: Date.now() }, Object.getOwnPropertyDescriptors(data)) as CityCache;
 }
 
 export function clearCityCache() {

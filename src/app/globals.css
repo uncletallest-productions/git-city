@@ -39,6 +39,37 @@ body {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+/* A quick reaction over a car: pops in, holds, floats off. */
+@keyframes emote-pop {
+  0% { opacity: 0; transform: translateY(6px) scale(0.4); }
+  8% { opacity: 1; transform: translateY(0) scale(1.15); }
+  14% { transform: translateY(0) scale(1); }
+  80% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-14px) scale(1); }
+}
+/* Brasil, driving: the name of the city you just came into fades in, holds, fades out. */
+@keyframes area-title {
+  0% { opacity: 0; transform: translateY(6px); }
+  12% { opacity: 1; transform: translateY(0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.area-title {
+  animation: area-title 3.2s ease-out forwards;
+}
+/* Smash: "+N" points rising off the building you hit. */
+@keyframes floor-pop {
+  0% { opacity: 0; transform: translateY(4px); }
+  12% { opacity: 1; transform: translateY(0); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-28px); }
+}
+/* A reaction key pressed: its slot jumps. */
+@keyframes emote-key {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.45); }
+  100% { transform: scale(1); }
+}
 @keyframes slide-up {
   from { opacity: 0; transform: translateY(100%); }
   to { opacity: 1; transform: translateY(0); }
@@ -49,6 +80,11 @@ body {
 }
 .pixel-shadow-lime {
   box-shadow: 4px 4px 0 0 #5a7a00;
+}
+
+/* Tailwind v4 preflight sets cursor: default on buttons — restore clickable affordance */
+button:not(:disabled) {
+  cursor: pointer;
 }
 
 .btn-press {
@@ -75,10 +111,74 @@ body {
   color: #e8dcc8;
 }
 
+/* ─── App-wide pixel scrollbar ───────────────────────────────────────────
+   Themed scrollbar on every scroll container by default. The .no-scrollbar /
+   .scrollbar-thin utilities below are class-specific, so they still override
+   this per-element where needed. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--color-border-light); }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
 .scrollbar-thin::-webkit-scrollbar { width: 4px; }
 .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 2px; }
 .scrollbar-thin::-webkit-scrollbar-thumb:hover { background: #3a3a44; }
+
+/* ─── Rich text (Tiptap) content ─── */
+.tiptap h2 {
+  font-size: 14px;
+  color: #c8e64a;
+  margin-top: 20px;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+.tiptap h2:first-child { margin-top: 0; }
+.tiptap h3 {
+  font-size: 13px;
+  color: #e8dcc8;
+  margin-top: 16px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+.tiptap p {
+  color: #c8b89c;
+  margin-bottom: 8px;
+  line-height: 1.6;
+}
+.tiptap ul, .tiptap ol {
+  padding-left: 20px;
+  margin-bottom: 8px;
+}
+.tiptap li {
+  color: #c8b89c;
+  margin-bottom: 4px;
+  line-height: 1.6;
+}
+.tiptap li::marker { color: #c8e64a; }
+.tiptap a {
+  color: #c8e64a;
+  text-decoration: underline;
+}
+.tiptap strong { color: #e8dcc8; }
+.tiptap p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: #5c5c6c;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
 
 /* ─── Free Gift CTA ─── */
 @keyframes gift-glow {
@@ -103,74 +203,23 @@ body {
   animation: kudos-float 1.2s ease-out forwards;
 }
 
-/* ─── Lo-fi Radio ─── */
-@keyframes radio-pulse {
-  0%, 100% { border-color: var(--radio-accent, #c8e64a); }
-  50% { border-color: var(--color-border); }
-}
-.radio-pulse {
-  animation: radio-pulse 2s ease-in-out infinite;
-}
-@keyframes eq-bar-1 {
-  0%, 100% { height: 3px; }
-  50% { height: 10px; }
-}
-@keyframes eq-bar-2 {
-  0%, 100% { height: 8px; }
-  50% { height: 3px; }
-}
-@keyframes eq-bar-3 {
-  0%, 100% { height: 5px; }
-  50% { height: 12px; }
-}
-.eq-bar {
-  width: 3px;
-  background: var(--radio-accent, #c8e64a);
-  display: inline-block;
-}
-.eq-bar-1 { animation: eq-bar-1 0.8s ease-in-out infinite; }
-.eq-bar-2 { animation: eq-bar-2 0.6s ease-in-out infinite 0.15s; }
-.eq-bar-3 { animation: eq-bar-3 0.7s ease-in-out infinite 0.3s; }
-.radio-volume {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  background: var(--color-border);
-  border-radius: 0;
-  cursor: pointer;
-}
-.radio-volume::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 10px;
-  height: 10px;
-  background: var(--radio-accent, #c8e64a);
-  border: none;
-  border-radius: 0;
-  cursor: pointer;
-}
-.radio-volume::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  background: var(--radio-accent, #c8e64a);
-  border: none;
-  border-radius: 0;
-  cursor: pointer;
-}
-.radio-volume::-webkit-slider-runnable-track {
-  height: 4px;
-  background: var(--color-border);
-}
-.radio-volume::-moz-range-track {
-  height: 4px;
-  background: var(--color-border);
-}
-
 /* ─── Intro Confetti ─── */
 @keyframes introConfettiFall {
   0% { opacity: 1; transform: translateY(0) rotate(0deg); }
   100% { opacity: 0; transform: translateY(100vh) rotate(720deg); }
 }
+
+/* Home intro handoff: the UI fades in over the landing shot, the title first. */
+@keyframes introUiEnter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes introTitleEnter {
+  from { opacity: 0; transform: scale(1.12); }
+  to { opacity: 1; transform: scale(1); }
+}
+.intro-ui-enter { animation: introUiEnter 700ms ease-out both; }
+.intro-title-enter { animation: introTitleEnter 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
 @keyframes streak-pulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
@@ -216,4 +265,79 @@ body {
     gift-glow 2s ease-in-out infinite,
     gift-bounce 2.5s ease-in-out infinite,
     gift-shimmer 3s linear infinite;
+}
+
+/* ─── League HUD sheets ─── */
+@keyframes sheet-in-right {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes sheet-out-right {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(24px); }
+}
+@keyframes sheet-in-up {
+  from { opacity: 0; transform: translateY(32px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sheet-out-down {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(32px); }
+}
+.sheet-in { animation: sheet-in-up 220ms cubic-bezier(0.23, 1, 0.32, 1) both; }
+.sheet-out { animation: sheet-out-down 150ms cubic-bezier(0.4, 0, 1, 1) both; }
+@media (min-width: 640px) {
+  .sheet-in { animation-name: sheet-in-right; }
+  .sheet-out { animation-name: sheet-out-right; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-in, .sheet-out { animation-duration: 1ms; }
+}
+
+/* ─── Race track: countdown numbers, FINISH, results ─── */
+@keyframes race-slam {
+  0%   { opacity: 0; transform: scale(1.8); }
+  60%  { opacity: 1; transform: scale(0.94); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes race-card-in {
+  from { opacity: 0; transform: translate(32px, -50%); }
+  to   { opacity: 1; transform: translate(0, -50%); }
+}
+@keyframes race-banner-out {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(-40px); }
+}
+
+/* ─── Drift: broadcast bands ─── */
+@keyframes drift-band-in {
+  from { clip-path: inset(0 100% 0 0); }
+  to   { clip-path: inset(0 0 0 0); }
+}
+@keyframes drift-pop {
+  0%   { transform: scale(1.35); }
+  60%  { transform: scale(0.96); }
+  100% { transform: scale(1); }
+}
+@keyframes drift-drop {
+  0%   { transform: translateY(0) rotate(0); opacity: 1; }
+  100% { transform: translateY(48px) rotate(-5deg); opacity: 0; }
+}
+@keyframes drift-blur-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.drift-band { animation: drift-band-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .drift-band { animation: none; }
+}
+
+/* ─── ?capture=1 / ?capture=hud: clean footage for trailers ─── */
+html[data-capture],
+html[data-capture] * {
+  cursor: none !important;
+}
+/* Everything that isn't a canvas or one of its ancestors: HUD, overlays, labels, toasts. */
+html[data-capture="1"] body :not(:has(canvas)):not(canvas) {
+  visibility: hidden !important;
 }

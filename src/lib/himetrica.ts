@@ -56,22 +56,6 @@ export function trackFreeItemClaimed() {
 
 // ─── Shop Funnel ─────────────────────────────────────────────
 
-export function trackShopPageView(source?: string, ref?: string) {
-  hm()?.track("page_view_shop", { source, ref });
-}
-
-export function trackShopItemViewed(item_id: string, zone: string, price_cents: number) {
-  hm()?.track("shop_item_viewed", { item_id, zone, price: price_cents / 100 });
-}
-
-export function trackCheckoutStarted(item_id: string, provider: string, price_cents: number, is_gift: boolean) {
-  hm()?.track("checkout_started", { item_id, provider, price: price_cents / 100, is_gift });
-}
-
-export function trackPurchaseCompleted(item_id: string, price_cents: number, provider: string) {
-  hm()?.track("purchase_completed", { item_id, price: price_cents / 100, provider });
-}
-
 export function trackGiftSent(item_id: string, receiver: string) {
   hm()?.track("gift_sent", { item_id, receiver });
 }
@@ -88,14 +72,6 @@ export function trackSkyAdClick(ad_id: string, ad_type: string, url?: string) {
 
 export function trackSkyAdCtaClick(ad_id: string, ad_type: string) {
   hm()?.track("sky_ad_cta_click", { ad_id, ad_type });
-}
-
-export function trackAdvertisePageView(source?: string) {
-  hm()?.track("advertise_page_view", { source });
-}
-
-export function trackAdvertiseCtaClick() {
-  hm()?.track("advertise_cta_click");
 }
 
 // ─── Engagement ─────────────────────────────────────────────
@@ -120,10 +96,6 @@ export function trackLeaderboardViewed(tab: string) {
   hm()?.track("leaderboard_viewed", { tab });
 }
 
-export function trackItemEquipped(item_id: string, zone: string) {
-  hm()?.track("item_equipped", { item_id, zone });
-}
-
 // ─── Referral ───────────────────────────────────────────────
 
 export function trackReferralLinkLanded(referrer: string) {
@@ -146,4 +118,36 @@ export function trackSignInPromptClicked() {
 
 export function trackDisabledButtonClicked(button_name: string) {
   hm()?.track("disabled_button_clicked", { button_name });
+}
+
+// ─── E.Arcade ───────────────────────────────────────────────
+
+export function trackEArcadeClicked() {
+  hm()?.track("earcade_clicked");
+}
+
+export function trackEArcadeSurveyStarted() {
+  hm()?.track("earcade_survey_started");
+}
+
+export function trackEArcadeSurveyCompleted() {
+  hm()?.track("earcade_survey_completed");
+}
+
+// ─── Sponsored Landmarks ────────────────────────────────────
+
+export function trackLandmarkImpression(slug: string) {
+  hm()?.track("landmark_impression", { slug });
+}
+
+export function trackLandmarkClicked(slug: string) {
+  hm()?.track("landmark_clicked", { slug });
+}
+
+export function trackLandmarkCardViewed(slug: string) {
+  hm()?.track("landmark_card_viewed", { slug });
+}
+
+export function trackLandmarkCtaClicked(slug: string, url: string) {
+  hm()?.track("landmark_cta_clicked", { slug, url });
 }

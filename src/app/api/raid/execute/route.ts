@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase-server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { CLAIMED_DEVELOPER_LIMIT, pickClaimedDeveloper } from "@/lib/auth-identity";
 import { rateLimit } from "@/lib/rate-limit";
-import { checkAchievements } from "@/lib/achievements";
+import { evaluateEmblems } from "@/lib/emblems";
 import { touchLastActive } from "@/lib/notification-helpers";
 import { sendRaidAlertNotification } from "@/lib/notification-senders/raid";
 import { trackDailyMission } from "@/lib/dailies";
+import { getPostHogClient } from "@/lib/posthog-server";
 import {
   calculateAttackScore,
   calculateDefenseScore,
@@ -47,20 +49,15 @@ export async function POST(request: Request) {
 
   const admin = getSupabaseAdmin();
 
-  const githubLogin = (
-    user.user_metadata.user_name ??
-    user.user_metadata.preferred_username ??
-    ""
-  ).toLowerCase();
-
   // Fetch attacker + defender in parallel
   const raidColumns = "id, claimed, github_login, avatar_url, contributions, public_repos, total_stars, kudos_count, app_streak, raid_xp, current_week_contributions, current_week_kudos_given, current_week_kudos_received";
   const [attackerRes, defenderRes] = await Promise.all([
     admin
       .from("developers")
       .select(raidColumns)
-      .eq("github_login", githubLogin)
-      .single(),
+      .eq("claimed_by", user.id)
+      .order("claimed_at", { ascending: true })
+      .limit(CLAIMED_DEVELOPER_LIMIT),
     admin
       .from("developers")
       .select(raidColumns)
@@ -69,7 +66,7 @@ export async function POST(request: Request) {
   ]);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const attacker = attackerRes.data as Record<string, any> | null;
+  const attacker = pickClaimedDeveloper(attackerRes.data as Record<string, any>[] | null, user);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const defender = defenderRes.data as Record<string, any> | null;
 
@@ -292,6 +289,10 @@ export async function POST(request: Request) {
       admin.rpc("grant_xp", { p_developer_id: defender.id, p_source: "raid_defend", p_amount: 30 }).then();
     }
 
+    // Earn PX for raid participation (a "play" session, capped with the other modes)
+    const { earnPixels } = await import("@/lib/pixels");
+    await earnPixels(attacker.id, "raid_attack", undefined, `raid:${raidId}:${attacker.id}`);
+
     // Activity feed
     await admin.from("activity_feed").insert({
       event_type: success ? "raid_success" : "raid_failed",
@@ -324,7 +325,7 @@ export async function POST(request: Request) {
     const newDefenderXp = (defender.raid_xp ?? 0) + (success ? XP_WIN_DEFENDER : XP_LOSE_DEFENDER);
 
     const [attackerAchievements] = await Promise.all([
-      checkAchievements(
+      evaluateEmblems(
         attacker.id,
         {
           contributions: attacker.contributions ?? 0,
@@ -338,7 +339,7 @@ export async function POST(request: Request) {
         },
         attacker.github_login,
       ),
-      checkAchievements(
+      evaluateEmblems(
         defender.id,
         {
           contributions: defender.contributions ?? 0,
@@ -353,6 +354,22 @@ export async function POST(request: Request) {
         defender.github_login,
       ),
     ]);
+
+    const phRaidDirect = getPostHogClient();
+    phRaidDirect.capture({
+      distinctId: attacker.github_login,
+      event: "raid_executed",
+      properties: {
+        success,
+        attack_score: attack.total,
+        defense_score: defense.total,
+        vehicle,
+        boost_used: !!boostItemId,
+        boost_item: boostItemId,
+        defender: defender.github_login,
+      },
+    });
+    await phRaidDirect.shutdown();
 
     // Build building position approximations (will be overridden client-side)
     const xpEarned = success ? XP_WIN_ATTACKER : 0;
@@ -385,6 +402,36 @@ export async function POST(request: Request) {
     });
   }
 
-  // If RPC succeeded (future-proofing)
+  // If RPC succeeded — still need to run application-level side effects
+  // that aren't handled inside the database function.
+  touchLastActive(attacker.id);
+  trackDailyMission(attacker.id, "attempt_battle");
+  if (success) trackDailyMission(attacker.id, "win_battle");
+  sendRaidAlertNotification(
+    defender.id,
+    defender.github_login,
+    attacker.github_login,
+    raidRow?.raid_id ?? 0,
+    success,
+    attack.total,
+    defense.total,
+  );
+
+  const phRaidRpc = getPostHogClient();
+  phRaidRpc.capture({
+    distinctId: attacker.github_login,
+    event: "raid_executed",
+    properties: {
+      success,
+      attack_score: attack.total,
+      defense_score: defense.total,
+      vehicle,
+      boost_used: !!boostItemId,
+      boost_item: boostItemId,
+      defender: defender.github_login,
+    },
+  });
+  await phRaidRpc.shutdown();
+
   return NextResponse.json(raidRow);
 }

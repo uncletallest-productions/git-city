@@ -1,6 +1,16 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, type TransitionEvent } from "react";
+import {
+  TERMINAL_KEYFRAMES,
+  TERMINAL_LIME as LIME,
+  TERMINAL_TEXT_CLASS,
+  TERMINAL_TEXT_STYLE,
+  TerminalBackdrop,
+  TerminalCursor as Cursor,
+} from "@/components/Terminal";
+import LoginSetupLines from "@/components/LoginSetupLines";
+import type { LoginSetup } from "@/lib/use-login-setup";
 
 // ─── Types ─────────────────────────────────────────────────────
 
@@ -17,160 +27,371 @@ interface LoadingScreenProps {
   stage: LoadingStage;
   progress: number;
   error: string | null;
-  accentColor: string;
+  stats?: { total_developers: number; total_contributions: number };
   onRetry: () => void;
   onFadeComplete: () => void;
+  /** Right after sign-in: the login steps print first, then the city script. */
+  setup?: LoginSetup;
+}
+
+interface TermLine {
+  id: number;
+  cls: "cmd" | "out" | "remote" | "step" | "welcome" | "error" | "blank";
+  text: string;
+  done?: boolean;
+  typing?: boolean;
 }
 
 // ─── Constants ─────────────────────────────────────────────────
 
-const STAGE_MESSAGES: Record<string, string> = {
-  init: "Checking your browser...",
-  fetching: "Fetching developers...",
-  generating: "Laying down streets...",
-  rendering: "Building the skyline...",
-  ready: "Welcome to the city",
-};
+// Static facts about the baked Bay Area map (public/maps/bay.json). The map
+// file only changes when scripts/bake-bay-map.mjs reruns, so these are constants.
+const BUILDINGS = 1196228;
+const STREETS = 25097;
+const PARKS = 1017;
+const SF_KIB = 4002; // 4098200 bytes
 
-const TIPS = [
-  "Click any building to see that dev's profile",
-  "Use Fly Mode to cruise above the skyline",
-  "Taller buildings = more contributions",
-  "Try searching for your GitHub username",
-  "Buildings glow brighter with more recent activity",
-  "You can customize your building in the shop",
-  "Explore Mode shows the full city layout",
+// Fallbacks for when the snapshot stats haven't arrived yet (script reaches
+// the developer lines before fetch completes on slow connections).
+const FALLBACK_DEVS = 83586;
+const FALLBACK_CONTRIBS = 72132124;
+
+const EASTER_EGGS = [
+  "remote: warning: 3 devs pushed to main on a Friday",
+  "remote: hint: fog detected over Golden Gate, rendering anyway",
+  "remote: 42 merge conflicts resolved peacefully today",
+  "remote: note: someone force-pushed. the city forgives.",
+  "remote: tip: tallest building belongs to whoever commits most",
 ];
 
-// Pixel-art skyline building configs: [width, height, left%]
-const SKYLINE_BUILDINGS: [number, number, number][] = [
-  [28, 40, 2],
-  [20, 65, 8],
-  [32, 85, 14],
-  [18, 50, 22],
-  [24, 70, 28],
-  [36, 110, 35],
-  [22, 55, 44],
-  [26, 75, 50],
-  [30, 95, 58],
-  [20, 45, 66],
-  [34, 80, 72],
-  [24, 60, 80],
-  [28, 90, 87],
+const KEEPALIVE = [
+  "remote: still receiving objects...",
+  "remote: network is slow, hang tight...",
+  "remote: almost there...",
 ];
+
+// Script plays at this relaxed pace while the city loads, and always for at
+// least MIN_PLAY_MS so the intro reads as a transition, not a flash. Once the
+// city is ready it fast-forwards at READY_BOOST. On slow devices the renderer's
+// first-frame work starves the timer ticks, so after FAST_FORWARD_CAP_MS the
+// remaining lines land at once instead of stretching the wait.
+const TICK_MS = 40;
+const MIN_PLAY_MS = 2500;
+const READY_BOOST = 8;
+const FAST_FORWARD_CAP_MS = 1200;
+const READY_HOLD_MS = 400; // beat on the welcome line before the exit flash
+const FLASH_LEAD_MS = 120; // flash peaks before the fade starts
+
+const fmt = (n: number) => Math.floor(n).toLocaleString("en-US");
 
 // ─── Component ─────────────────────────────────────────────────
 
 export default function LoadingScreen({
   stage,
-  progress,
   error,
-  accentColor,
+  stats,
   onRetry,
   onFadeComplete,
+  setup,
 }: LoadingScreenProps) {
-  const [tipIndex, setTipIndex] = useState(0);
+  const [lines, setLines] = useState<TermLine[]>([]);
+  const [showCursor, setShowCursor] = useState(false);
+  const [flashing, setFlashing] = useState(false);
   const [fading, setFading] = useState(false);
 
-  // Rotate tips every 4s
+  const lineIdRef = useRef(0);
+  const stageRef = useRef(stage);
+  const statsRef = useRef(stats);
+  const setupStatusRef = useRef(setup?.status);
   useEffect(() => {
-    const interval = setInterval(() => {
-      setTipIndex((i) => (i + 1) % TIPS.length);
-    }, 4000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Trigger fade-out when stage becomes "ready"
-  useEffect(() => {
-    if (stage === "ready") {
-      setFading(true);
-    }
-  }, [stage]);
-
-  const handleTransitionEnd = useCallback(() => {
-    if (fading) {
-      onFadeComplete();
-    }
-  }, [fading, onFadeComplete]);
+    setupStatusRef.current = setup?.status;
+  }, [setup?.status]);
+  const [restartKey, setRestartKey] = useState(0);
 
   const isError = stage === "error";
-  const message = isError ? error : STAGE_MESSAGES[stage] ?? "";
+
+  const readyAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    stageRef.current = stage;
+    statsRef.current = stats;
+    readyAtRef.current = stage === "ready" ? (readyAtRef.current ?? performance.now()) : null;
+  }, [stage, stats]);
+
+  // ── Line helpers ──────────────────────────────────────────────
+
+  const addLine = useCallback((cls: TermLine["cls"], text: string, extra?: Partial<TermLine>) => {
+    const id = ++lineIdRef.current;
+    setLines((prev) => [...prev, { id, cls, text, ...extra }]);
+    return id;
+  }, []);
+
+  const updateLine = useCallback((id: number, patch: Partial<TermLine>) => {
+    setLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  }, []);
+
+  // ── Script engine ─────────────────────────────────────────────
+
+  useEffect(() => {
+    let aborted = false;
+    const alive = () => !aborted && stageRef.current !== "error";
+
+    // Script clock: 1× until the city is ready and MIN_PLAY_MS has passed,
+    // then READY_BOOST×, then instant once the fast-forward cap runs out.
+    let startedAt = performance.now();
+    const speed = () => {
+      const readyAt = readyAtRef.current;
+      if (readyAt == null) return 1;
+      const now = performance.now();
+      const boostFrom = Math.max(readyAt, startedAt + MIN_PLAY_MS);
+      if (now < boostFrom) return 1;
+      return now - boostFrom > FAST_FORWARD_CAP_MS ? Infinity : READY_BOOST;
+    };
+
+    // Sleeps `virtualMs` of script time. Boosted ticks overshoot small sleeps
+    // (e.g. per-character typing), so the surplus carries over as credit.
+    let credit = 0;
+    const vsleep = async (virtualMs: number) => {
+      if (speed() === Infinity) return;
+      if (credit >= virtualMs) {
+        credit -= virtualMs;
+        return;
+      }
+      let remaining = virtualMs - credit;
+      credit = 0;
+      while (remaining > 0) {
+        if (!alive()) throw new Error("aborted");
+        await new Promise((r) => setTimeout(r, TICK_MS));
+        const sp = speed();
+        if (sp === Infinity) return;
+        remaining -= TICK_MS * sp;
+      }
+      credit = -remaining;
+    };
+
+    const typeCmd = async (text: string) => {
+      const id = addLine("cmd", "", { typing: true });
+      let typed = "";
+      for (const ch of text) {
+        typed += ch;
+        updateLine(id, { text: typed });
+        await vsleep(12 + Math.random() * 14);
+      }
+      updateLine(id, { typing: false });
+    };
+
+    const progressLine = async (
+      cls: TermLine["cls"],
+      render: (p: number) => string,
+      virtualMs: number,
+    ) => {
+      const id = addLine(cls, render(0));
+      let consumed = 0;
+      while (consumed < virtualMs) {
+        await vsleep(60);
+        consumed += 60;
+        // occasional stall, like a real network
+        if (Math.random() < 0.15) continue;
+        updateLine(id, { text: render(Math.min(1, consumed / virtualMs)) });
+      }
+      updateLine(id, { text: render(1) });
+    };
+
+    const task = async (label: string, virtualMs: number) => {
+      const id = addLine("step", label);
+      await vsleep(virtualMs);
+      updateLine(id, { done: true });
+    };
+
+    async function run() {
+      setLines([]);
+      setShowCursor(false);
+      setFlashing(false);
+      setFading(false);
+
+      const devs = () => statsRef.current?.total_developers || FALLBACK_DEVS;
+      const contribs = () => statsRef.current?.total_contributions || FALLBACK_CONTRIBS;
+
+      // Signing in: hold the city script until the building exists. The city
+      // keeps downloading meanwhile, so the script below usually fast-forwards.
+      while (setupStatusRef.current === "running" || setupStatusRef.current === "idle" || setupStatusRef.current === "failed") {
+        if (!alive()) throw new Error("aborted");
+        await new Promise((r) => setTimeout(r, TICK_MS));
+      }
+      if (setupStatusRef.current === "ready") {
+        addLine("blank", "");
+        // The login already held the screen: skip the minimum play time so
+        // the city script runs as a quick burst once the city is ready.
+        startedAt = performance.now() - MIN_PLAY_MS;
+      }
+
+      await typeCmd("git clone git@git.city:world/bay-area.git");
+      await vsleep(150);
+      addLine("out", "Cloning into 'bay-area'...");
+      await vsleep(200);
+
+      addLine("remote", `remote: Enumerating buildings: ${fmt(BUILDINGS)}, done.`);
+      await vsleep(180);
+      await progressLine(
+        "remote",
+        (p) =>
+          `remote: Counting developers: ${Math.floor(p * 100)}% (${fmt(p * devs())}/${fmt(devs())})${p >= 1 ? ", done." : ""}`,
+        300,
+      );
+
+      if (Math.random() < 0.6) {
+        await vsleep(120);
+        addLine("remote", EASTER_EGGS[Math.floor(Math.random() * EASTER_EGGS.length)]);
+      }
+      await vsleep(150);
+
+      await progressLine(
+        "out",
+        (p) => {
+          const kib = p * SF_KIB;
+          const size = kib >= 1024 ? `${(kib / 1024).toFixed(2)} MiB` : `${Math.floor(kib)} KiB`;
+          const tail = p >= 1 ? "done." : `${(1.4 + Math.random() * 1.2).toFixed(2)} MiB/s`;
+          return `Receiving objects: ${Math.floor(p * 100)}% (${fmt(p * BUILDINGS)}/${fmt(BUILDINGS)}), ${size} | ${tail}`;
+        },
+        800,
+      );
+
+      await progressLine(
+        "out",
+        (p) =>
+          `Resolving streets: ${Math.floor(p * 100)}% (${fmt(p * STREETS)}/${fmt(STREETS)})${p >= 1 ? ", done." : ""}`,
+        350,
+      );
+
+      addLine("out", "Checking out the skyline... done.");
+      await vsleep(180);
+      addLine("blank", "");
+
+      await typeCmd("cd bay-area && npm run city");
+      await vsleep(150);
+
+      await task("compiling shaders", 200);
+      await task(`planting ${fmt(PARKS)} parks`, 180);
+      await task(`indexing ${fmt(contribs())} contributions`, 200);
+      await task(`turning on ${fmt(BUILDINGS)} lights`, 250);
+
+      addLine("blank", "");
+      addLine("welcome", `Welcome to GIT CITY — population ${fmt(devs())}`);
+      setShowCursor(true);
+
+      // Script finished before the real load? Blink and drop a keep-alive
+      // line every few seconds so it never looks frozen.
+      let waited = 0;
+      let keepaliveIdx = 0;
+      while (stageRef.current !== "ready") {
+        if (!alive()) throw new Error("aborted");
+        await new Promise((r) => setTimeout(r, TICK_MS));
+        waited += TICK_MS;
+        if (waited >= 4000 && keepaliveIdx < KEEPALIVE.length) {
+          addLine("remote", KEEPALIVE[keepaliveIdx++]);
+          waited = 0;
+        }
+      }
+      // Exit: the terminal "executes" the city — hold, flash, fade out. The
+      // whole sequence is scheduled at once as CSS delays: it runs on the
+      // compositor, so the renderer's first-frame work can't stretch it.
+      if (!alive()) throw new Error("aborted");
+      setShowCursor(false);
+      setFlashing(true);
+      setFading(true);
+    }
+
+    run().catch(() => { /* aborted: unmount, error stage, or retry */ });
+
+    return () => {
+      aborted = true;
+    };
+  }, [restartKey, addLine, updateLine]);
+
+  // On error the script self-aborts (alive() checks stageRef every tick) and
+  // the fatal lines render declaratively below. Retry replays from the top.
+  const handleRetry = useCallback(() => {
+    setRestartKey((k) => k + 1);
+    onRetry();
+  }, [onRetry]);
+
+  const handleTransitionEnd = useCallback((e: TransitionEvent<HTMLDivElement>) => {
+    if (fading && e.target === e.currentTarget) onFadeComplete();
+  }, [fading, onFadeComplete]);
+
+  // ── Render ────────────────────────────────────────────────────
 
   return (
     <div
-      className={`fixed inset-0 z-100 flex flex-col items-center justify-center bg-bg transition-opacity duration-600 ${
-        fading ? "opacity-0" : "opacity-100"
+      className={`fixed inset-0 z-100 bg-bg transition-opacity duration-400 ${
+        fading ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
+      style={fading ? { transitionDelay: `${READY_HOLD_MS + FLASH_LEAD_MS}ms` } : undefined}
       onTransitionEnd={handleTransitionEnd}
     >
-      {/* Skyline silhouette */}
-      <div className="absolute bottom-0 left-0 right-0 h-35 overflow-hidden opacity-20">
-        {SKYLINE_BUILDINGS.map(([w, h, left], i) => (
-          <div
-            key={i}
-            className="absolute bottom-0"
-            style={{
-              width: w,
-              height: h,
-              left: `${left}%`,
-              backgroundColor: accentColor,
-              // Pixel-art stepped top
-              clipPath:
-                i % 3 === 0
-                  ? "polygon(0 8px, 30% 8px, 30% 0, 70% 0, 70% 8px, 100% 8px, 100% 100%, 0 100%)"
-                  : i % 3 === 1
-                    ? "polygon(0 4px, 50% 4px, 50% 0, 100% 0, 100% 100%, 0 100%)"
-                    : undefined,
-            }}
-          />
-        ))}
+      <style>{TERMINAL_KEYFRAMES}</style>
+
+      <div className="flex h-full items-center justify-center p-6">
+        <div className={TERMINAL_TEXT_CLASS} style={TERMINAL_TEXT_STYLE}>
+          {setup && <LoginSetupLines setup={setup} />}
+          {lines.map((l) => (
+            <div key={l.id} className="min-h-[1.9em] whitespace-pre-wrap break-all">
+              {l.cls === "cmd" && (
+                <>
+                  <span style={{ color: LIME }}>$ </span>
+                  <span className="text-neutral-300">{l.text}</span>
+                  {l.typing && <Cursor />}
+                </>
+              )}
+              {l.cls === "out" && <span className="text-neutral-300">{l.text}</span>}
+              {l.cls === "remote" && <span className="text-neutral-500">{l.text}</span>}
+              {l.cls === "step" && (
+                <span className="text-neutral-500">
+                  {"  ▸ "}{l.text}...{l.done && <span style={{ color: LIME }}> done</span>}
+                </span>
+              )}
+              {l.cls === "welcome" && <span style={{ color: LIME }}>{l.text}</span>}
+              {l.cls === "error" && <span className="text-[#e05252]">{l.text}</span>}
+            </div>
+          ))}
+
+          {showCursor && !isError && (
+            <div className="min-h-[1.9em]">
+              <span style={{ color: LIME }}>$ </span>
+              <Cursor />
+            </div>
+          )}
+
+          {isError && (
+            <>
+              <div className="min-h-[1.9em]" />
+              <div className="min-h-[1.9em] text-[#e05252]">
+                {`fatal: unable to access 'git.city': ${error ?? "something went wrong"}`}
+              </div>
+              <div className="min-h-[1.9em] text-[#e05252]">
+                hint: check your connection and try again
+              </div>
+              <button
+                onClick={handleRetry}
+                className="btn-press mt-4 px-6 py-2 font-pixel text-xs text-bg"
+                style={{ backgroundColor: LIME }}
+              >
+                RETRY
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Title */}
-      <h1
-        className="font-pixel text-3xl tracking-[0.2em] sm:text-4xl"
-        style={{ color: accentColor }}
-      >
-        GIT CITY
-      </h1>
+      {/* CRT scanlines + vignette */}
+      <TerminalBackdrop />
 
-      {/* Stage message */}
-      <p className="mt-4 font-pixel text-xs tracking-wider text-neutral-400 sm:text-sm">
-        {message}
-      </p>
-
-      {/* Progress bar (hidden on error) */}
-      {!isError && (
+      {/* Exit flash */}
+      {flashing && (
         <div
-          className="mt-6 h-4 w-56 sm:w-72"
-          style={{ border: `3px solid ${accentColor}` }}
-        >
-          <div
-            className="h-full transition-[width] duration-300"
-            style={{
-              width: `${Math.min(100, progress)}%`,
-              backgroundColor: accentColor,
-            }}
-          />
-        </div>
-      )}
-
-      {/* Error retry */}
-      {isError && (
-        <button
-          onClick={onRetry}
-          className="btn-press mt-6 px-6 py-2 font-pixel text-xs text-bg"
-          style={{ backgroundColor: accentColor }}
-        >
-          Retry
-        </button>
-      )}
-
-      {/* Tips rotator */}
-      {!isError && (
-        <p className="mt-8 max-w-xs text-center font-pixel text-[10px] leading-relaxed tracking-wide text-neutral-600 sm:text-xs">
-          {TIPS[tipIndex]}
-        </p>
+          className="pointer-events-none absolute inset-0 bg-white"
+          style={{ opacity: 0, animation: `gc-flash 500ms ease-out ${READY_HOLD_MS}ms forwards` }}
+        />
       )}
     </div>
   );

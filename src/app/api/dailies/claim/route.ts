@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase-server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { CLAIMED_DEVELOPER_LIMIT, pickClaimedDeveloper } from "@/lib/auth-identity";
 import { rateLimit } from "@/lib/rate-limit";
 import { getDailyMissions, getTodayStr } from "@/lib/dailies";
-import { checkAchievements } from "@/lib/achievements";
+import { getPostHogClient } from "@/lib/posthog-server";
+import { evaluateEmblems } from "@/lib/emblems";
 
 export async function POST() {
   const supabase = await createServerSupabase();
@@ -20,23 +22,20 @@ export async function POST() {
     return NextResponse.json({ error: "Too fast" }, { status: 429 });
   }
 
-  const githubLogin = (
-    user.user_metadata?.user_name ??
-    user.user_metadata?.preferred_username ??
-    ""
-  ).toLowerCase();
-
   const admin = getSupabaseAdmin();
 
-  const { data: dev } = await admin
+  const { data: devRows } = await admin
     .from("developers")
-    .select("id, claimed, contributions, public_repos, total_stars, kudos_count, dailies_completed, dailies_streak, last_dailies_date")
-    .eq("github_login", githubLogin)
-    .single();
+    .select("id, github_login, claimed, contributions, public_repos, total_stars, kudos_count, dailies_completed, dailies_streak, last_dailies_date")
+    .eq("claimed_by", user.id)
+    .order("claimed_at", { ascending: true })
+    .limit(CLAIMED_DEVELOPER_LIMIT);
+  const dev = pickClaimedDeveloper(devRows, user);
 
   if (!dev || !dev.claimed) {
     return NextResponse.json({ error: "Must claim building first" }, { status: 403 });
   }
+  const githubLogin: string = dev.github_login;
 
   const today = getTodayStr();
 
@@ -85,16 +84,23 @@ export async function POST() {
   // Grant XP for completing all dailies
   admin.rpc("grant_xp", { p_developer_id: dev.id, p_source: "dailies", p_amount: 25 }).then();
 
+  // Earn PX for completing dailies, plus the weekly bonus on every 7th day in a row
+  const { earnPixels } = await import("@/lib/pixels");
+  await earnPixels(dev.id, "dailies_complete", undefined, `dailies:${today}:${dev.id}`);
+  if (claimResult.streak > 0 && claimResult.streak % 7 === 0) {
+    await earnPixels(dev.id, "dailies_week", undefined, `dailies_week:${today}:${dev.id}`);
+  }
+
   // Grant streak freeze every 7 completions (cap at 2)
   let freezeGranted = false;
   if (claimResult.total % 7 === 0) {
     const { data: devFreeze } = await admin
       .from("developers")
-      .select("streak_freeze_count")
+      .select("streak_freezes_available")
       .eq("id", dev.id)
       .single();
 
-    if ((devFreeze?.streak_freeze_count ?? 0) < 2) {
+    if ((devFreeze?.streak_freezes_available ?? 0) < 2) {
       await admin.rpc("grant_streak_freeze", { p_developer_id: dev.id });
       await admin.from("streak_freeze_log").insert({
         developer_id: dev.id,
@@ -116,7 +122,7 @@ export async function POST() {
   });
 
   // Check dailies achievements
-  await checkAchievements(
+  await evaluateEmblems(
     dev.id,
     {
       contributions: dev.contributions ?? 0,
@@ -130,6 +136,18 @@ export async function POST() {
     },
     githubLogin,
   );
+
+  const phDailies = getPostHogClient();
+  phDailies.capture({
+    distinctId: githubLogin,
+    event: "dailies_completed",
+    properties: {
+      streak: claimResult.streak,
+      total_completions: claimResult.total,
+      freeze_granted: freezeGranted,
+    },
+  });
+  await phDailies.shutdown();
 
   return NextResponse.json({
     ok: true,

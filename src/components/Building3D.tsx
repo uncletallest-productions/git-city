@@ -20,6 +20,7 @@ import {
   NeonTrim,
   SatelliteDish,
   CrownItem,
+  CompanionDuck,
   PoolParty,
   HologramRing,
   LightningAura,
@@ -169,10 +170,21 @@ function createWindowTexture(
 
 // ─── Claimed Glow (neon trim + roof light) ────────────────────
 
-export const ClaimedGlow = memo(function ClaimedGlow({ height, width, depth }: { height: number; width: number; depth: number }) {
+export const ClaimedGlow = memo(function ClaimedGlow({
+  height,
+  width,
+  depth,
+  color,
+}: {
+  height: number;
+  width: number;
+  depth: number;
+  /** Roofline trim color — pass the owner's XP-tier color; defaults to city lime. */
+  color?: string;
+}) {
   const trimThickness = 1.2;
   const trimHeight = 2;
-  const accent = "#c8e64a";
+  const accent = color ?? "#c8e64a";
   const hw = width / 2 + trimThickness / 2;
   const hd = depth / 2 + trimThickness / 2;
 
@@ -363,8 +375,26 @@ export function FocusBeacon({ height, width, depth, accentColor }: { height: num
 // ─── Main Building Component ─────────────────────────────────
 
 // ─── Loadout-Aware Effect Rendering ──────────────────────────
+// NOTE: the item_id → visual mapping below is mirrored in
+// cosmetics/itemRenderers.ts (buildingItemVisual), which the shop and admin
+// gallery render through. Keep the two in sync when adding an item.
 
-export const BuildingItemEffects = memo(function BuildingItemEffects({ building, accentColor, focused }: { building: CityBuilding; accentColor: string; focused?: boolean }) {
+/** True when the building's crown slot shows the free claim flag. */
+export function showsFlag(building: CityBuilding): boolean {
+  const items = building.owned_items ?? [];
+  if (!items.includes("flag")) return false;
+  const { loadout } = building;
+  const hasLoadout = loadout && (loadout.crown || loadout.roof || loadout.aura);
+  return hasLoadout ? loadout.crown === "flag" : true;
+}
+
+export const BuildingItemEffects = memo(function BuildingItemEffects({ building, accentColor, focused, skipFlag }: {
+  building: CityBuilding;
+  accentColor: string;
+  focused?: boolean;
+  /** The city draws flags instanced (InstancedEffects); previews draw them here. */
+  skipFlag?: boolean;
+}) {
   const { height, width, depth, owned_items, loadout, billboard_images } = building;
   const items = owned_items ?? [];
 
@@ -423,7 +453,7 @@ export const BuildingItemEffects = memo(function BuildingItemEffects({ building,
       {shouldRenderZone("spire") && (
         <Spire height={height} width={width} depth={depth} />
       )}
-      {shouldRenderZone("flag") && (
+      {!skipFlag && shouldRenderZone("flag") && (
         <Flag height={height} width={width} depth={depth} color={accentColor} />
       )}
 
@@ -447,6 +477,15 @@ export const BuildingItemEffects = memo(function BuildingItemEffects({ building,
       )}
       {shouldRenderZone("github_star") && (
         <GitHubStar height={height} width={width} depth={depth} color={accentColor} />
+      )}
+      {shouldRenderZone("companion_duck") && (
+        <CompanionDuck height={height} width={width} depth={depth} variant="companion_duck" />
+      )}
+      {shouldRenderZone("duck_combatant") && (
+        <CompanionDuck height={height} width={width} depth={depth} variant="duck_combatant" />
+      )}
+      {shouldRenderZone("duck_gold_animated") && (
+        <CompanionDuck height={height} width={width} depth={depth} variant="duck_gold_animated" />
       )}
       {/* White rabbit: always renders for completers, not tied to loadout */}
       {building.rabbit_completed && (
@@ -654,7 +693,14 @@ export default function Building3D({ building, colors, atlasTexture, introMode, 
       />
 
       {/* Skip heavy effects during intro - camera moves too fast to see them */}
-      {!introMode && building.claimed && <ClaimedGlow height={building.height} width={building.width} depth={building.depth} />}
+      {!introMode && building.claimed && (
+        <ClaimedGlow
+          height={building.height}
+          width={building.width}
+          depth={building.depth}
+          color={tierFromLevel(building.xp_level ?? 1).color}
+        />
+      )}
 
       {!introMode && focused && <FocusBeacon height={building.height} width={building.width} depth={building.depth} accentColor={accentColor ?? "#c8e64a"} />}
 

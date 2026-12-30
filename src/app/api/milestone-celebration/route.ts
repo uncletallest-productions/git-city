@@ -1,41 +1,35 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { sendCommunityMilestoneNotifications } from "@/lib/notification-senders/community-milestone";
 
 // Milestones to celebrate (every 5k after 10k)
 const MILESTONES = [10000, 15000, 20000, 25000, 30000, 40000, 50000, 75000, 100000];
 
-export async function POST(req: Request) {
-  const { total_developers } = await req.json().catch(() => ({ total_developers: 0 }));
-  if (!total_developers || typeof total_developers !== "number") {
-    return NextResponse.json({ error: "missing total_developers" }, { status: 400 });
-  }
+// Public and unauthenticated: the count comes from city_stats, never from the
+// request body, so a caller can only record a milestone the city really crossed.
+export async function POST() {
+  const sb = getSupabaseAdmin();
+  const { data: stats } = await sb.from("city_stats").select("total_developers").eq("id", 1).single();
+  const totalDevelopers = stats?.total_developers ?? 0;
 
   // Find the highest milestone that's been crossed
-  const milestone = [...MILESTONES].reverse().find((m) => total_developers >= m);
+  const milestone = [...MILESTONES].reverse().find((m) => totalDevelopers >= m);
   if (!milestone) {
     return NextResponse.json({ celebrated: false });
   }
-
-  const sb = getSupabaseAdmin();
 
   // Idempotent: only insert if this milestone hasn't been recorded yet
   const { data, error } = await sb
     .from("milestone_celebrations")
     .upsert({ milestone, reached_at: new Date().toISOString() }, { onConflict: "milestone", ignoreDuplicates: true })
     .select()
-    .single();
+    .maybeSingle();
 
-  if (error && !error.message.includes("duplicate")) {
+  if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  // Send community milestone notifications (fire-and-forget, batch of 50)
-  sendCommunityMilestoneNotifications(milestone).catch((err) => {
-    console.error("[milestone] Notification send error:", err);
-  });
-
-  return NextResponse.json({ celebrated: true, milestone, reached_at: data?.reached_at });
+  // No row back means this milestone was already recorded
+  return NextResponse.json({ celebrated: !!data, milestone, reached_at: data?.reached_at });
 }
 
 // GET: return all celebrated milestones
@@ -46,5 +40,7 @@ export async function GET() {
     .select("milestone, reached_at")
     .order("milestone", { ascending: false });
 
-  return NextResponse.json(data ?? []);
+  return NextResponse.json(data ?? [], {
+    headers: { "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600" },
+  });
 }

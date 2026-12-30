@@ -1,3 +1,5 @@
+import { topicLabel } from "@/lib/email/topics";
+
 export default async function UnsubscribePage({
   searchParams,
 }: {
@@ -8,14 +10,7 @@ export default async function UnsubscribePage({
   const category = params.cat ?? "all";
   const error = params.error;
 
-  const categoryLabels: Record<string, string> = {
-    all: "all emails",
-    social: "social notifications",
-    digest: "digest emails",
-    marketing: "marketing emails",
-    streak_reminders: "streak reminders",
-    transactional: "transactional emails",
-  };
+
 
   return (
     <div
@@ -71,7 +66,7 @@ export default async function UnsubscribePage({
             <p style={{ fontSize: 18 }}>
               You&apos;ve been unsubscribed from{" "}
               <strong style={{ color: "#c8e64a" }}>
-                {categoryLabels[category] ?? category}
+                {topicLabel(category)}
               </strong>
               .
             </p>
@@ -93,12 +88,20 @@ export default async function UnsubscribePage({
           }}
         />
 
-        <a
-          href="https://thegitcity.com"
-          style={{ color: "#c8e64a", fontSize: 14, textDecoration: "underline" }}
-        >
-          Back to Git City
-        </a>
+        <div style={{ display: "flex", gap: 16, justifyContent: "center" }}>
+          <a
+            href="/settings"
+            style={{ color: "#c8e64a", fontSize: 14, textDecoration: "underline" }}
+          >
+            Notification settings
+          </a>
+          <a
+            href="https://thegitcity.com"
+            style={{ color: "#666", fontSize: 14, textDecoration: "underline" }}
+          >
+            Back to Git City
+          </a>
+        </div>
       </div>
     </div>
   );

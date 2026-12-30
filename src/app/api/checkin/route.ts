@@ -1,13 +1,16 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { createServerSupabase } from "@/lib/supabase-server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { CLAIMED_DEVELOPER_LIMIT, pickClaimedDeveloper } from "@/lib/auth-identity";
 import { rateLimit } from "@/lib/rate-limit";
-import { checkAchievements } from "@/lib/achievements";
+import { evaluateEmblems } from "@/lib/emblems";
+import { getPostHogClient } from "@/lib/posthog-server";
 import { ITEM_NAMES } from "@/lib/zones";
 import { touchLastActive } from "@/lib/notification-helpers";
 import { sendStreakMilestoneNotification } from "@/lib/notification-senders/streak";
 import { sendStreakBrokenNotification } from "@/lib/notification-senders/streak-broken";
 import { trackDailyMission } from "@/lib/dailies";
+import { earnPixels } from "@/lib/pixels";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 // A12: Streak reward milestones — {milestone: days, pool: item_ids to pick from}
@@ -77,8 +80,10 @@ async function grantStreakReward(
   return null;
 }
 
-// Lightweight GitHub fetch: only current week contributions
-async function fetchWeeklyContributions(login: string): Promise<number | null> {
+// Lightweight GitHub fetch: current week contributions, and whether the dev
+// contributed yesterday or today (UTC). Yesterday counts so a commit made after
+// the day's check-in still pays at the next one.
+async function fetchRecentContributions(login: string): Promise<{ week: number; codedRecently: boolean } | null> {
   const token = process.env.GITHUB_TOKEN;
   if (!token) return null;
 
@@ -114,15 +119,22 @@ async function fetchWeeklyContributions(login: string): Promise<number | null> {
     isoWeekStart.setDate(now.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1));
     isoWeekStart.setHours(0, 0, 0, 0);
 
+    const today = now.toISOString().slice(0, 10);
+    const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+
     let total = 0;
+    let codedRecently = false;
     for (const week of weeks) {
       for (const day of week.contributionDays ?? []) {
         if (new Date(day.date) >= isoWeekStart) {
           total += day.contributionCount;
         }
+        if ((day.date === today || day.date === yesterday) && day.contributionCount > 0) {
+          codedRecently = true;
+        }
       }
     }
-    return total;
+    return { week: total, codedRecently };
   } catch {
     return null;
   }
@@ -144,28 +156,21 @@ export async function POST() {
     return NextResponse.json({ error: "Too fast" }, { status: 429 });
   }
 
-  const githubLogin = (
-    user.user_metadata?.user_name ??
-    user.user_metadata?.preferred_username ??
-    ""
-  ).toLowerCase();
-
-  if (!githubLogin) {
-    return NextResponse.json({ error: "No GitHub login" }, { status: 400 });
-  }
-
   const sb = getSupabaseAdmin();
 
   // Fetch developer (must be claimed)
-  const { data: dev } = await sb
+  const { data: devRows } = await sb
     .from("developers")
-    .select("id, claimed, contributions, public_repos, total_stars, kudos_count, app_streak, streak_freeze_30d_claimed, last_checkin_date")
-    .eq("github_login", githubLogin)
-    .single();
+    .select("id, github_login, claimed, contributions, public_repos, total_stars, kudos_count, app_streak, streak_freeze_30d_claimed, last_checkin_date")
+    .eq("claimed_by", user.id)
+    .order("claimed_at", { ascending: true })
+    .limit(CLAIMED_DEVELOPER_LIMIT);
+  const dev = pickClaimedDeveloper(devRows, user);
 
   if (!dev || !dev.claimed) {
     return NextResponse.json({ error: "Must claim building first" }, { status: 403 });
   }
+  const githubLogin: string = dev.github_login;
 
   // Perform check-in via RPC
   const { data: result, error: rpcError } = await sb.rpc("perform_checkin", {
@@ -222,7 +227,7 @@ export async function POST() {
     const giftsSent = 0;
     const giftsReceived = 0;
 
-    newAchievements = await checkAchievements(dev.id, {
+    newAchievements = await evaluateEmblems(dev.id, {
       contributions: dev.contributions,
       public_repos: dev.public_repos,
       total_stars: dev.total_stars,
@@ -249,7 +254,7 @@ export async function POST() {
     // A12: Streak rewards - grant free items at milestones
     streakReward = await grantStreakReward(sb, dev.id, checkinResult.streak);
 
-    // Streak milestone notifications (7, 30, 100, 365)
+    // Streak milestone notifications (7, 30, 100, 365; only 30+ are emailed)
     if ([7, 30, 100, 365].includes(checkinResult.streak)) {
       sendStreakMilestoneNotification(
         dev.id,
@@ -258,6 +263,16 @@ export async function POST() {
         checkinResult.longest,
         streakReward?.item_name,
       );
+    }
+
+    // Earn PX for the check-in and for streak milestones
+    const today = new Date().toISOString().slice(0, 10);
+    await earnPixels(dev.id, "checkin", undefined, `checkin:${today}:${dev.id}`);
+    const streakMilestones = [3, 7, 14, 30] as const;
+    for (const m of streakMilestones) {
+      if (checkinResult.streak === m) {
+        await earnPixels(dev.id, `streak_${m}`, undefined, `streak:${m}:${dev.id}:${today.slice(0, 7)}`);
+      }
     }
 
     // Insert feed event
@@ -271,22 +286,46 @@ export async function POST() {
         reward: streakReward?.item_id ?? null,
       },
     });
+
+    const phCheckin = getPostHogClient();
+    phCheckin.capture({
+      distinctId: githubLogin,
+      event: "daily_checkin_completed",
+      properties: {
+        streak: checkinResult.streak,
+        longest_streak: checkinResult.longest,
+        was_frozen: checkinResult.was_frozen ?? false,
+        streak_reward: streakReward?.item_id ?? null,
+      },
+    });
+    phCheckin.identify({
+      distinctId: githubLogin,
+      properties: {
+        github_login: githubLogin,
+        developer_id: dev.id,
+        current_streak: checkinResult.streak,
+      },
+    });
+    await phCheckin.shutdown();
   }
 
-  // Refresh weekly contributions from GitHub (fire-and-forget, non-blocking)
-  fetchWeeklyContributions(githubLogin).then((weeklyContribs) => {
-    if (weeklyContribs !== null) {
-      sb.from("developers")
-        .update({ current_week_contributions: weeklyContribs })
-        .eq("id", dev.id)
-        .then();
+  // Refresh weekly contributions from GitHub and pay the daily commit PX,
+  // after the response so the check-in doesn't wait on GitHub.
+  const checkedIn = checkinResult.checked_in;
+  after(async () => {
+    const recent = await fetchRecentContributions(githubLogin);
+    if (!recent) return;
+    await sb.from("developers").update({ current_week_contributions: recent.week }).eq("id", dev.id);
+    if (checkedIn && recent.codedRecently) {
+      const today = new Date().toISOString().slice(0, 10);
+      await earnPixels(dev.id, "daily_commit", undefined, `commit:${today}:${dev.id}`);
     }
   });
 
-  // Count unseen achievements
+  // Count unseen emblems
   const { count: unseenCount } = await sb
-    .from("developer_achievements")
-    .select("achievement_id", { count: "exact", head: true })
+    .from("emblem_grants")
+    .select("emblem_id", { count: "exact", head: true })
     .eq("developer_id", dev.id)
     .eq("seen", false);
 

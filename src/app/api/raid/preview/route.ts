@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase-server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { CLAIMED_DEVELOPER_LIMIT, pickClaimedDeveloper } from "@/lib/auth-identity";
 import { rateLimit } from "@/lib/rate-limit";
 import {
   calculateAttackScore,
@@ -34,20 +35,15 @@ export async function POST(request: Request) {
 
   const admin = getSupabaseAdmin();
 
-  const githubLogin = (
-    user.user_metadata.user_name ??
-    user.user_metadata.preferred_username ??
-    ""
-  ).toLowerCase();
-
   // Fetch attacker
   const attackerRes = await admin
     .from("developers")
     .select("id, claimed, app_streak, github_login, avatar_url, current_week_contributions, current_week_kudos_given")
-    .eq("github_login", githubLogin)
-    .single();
+    .eq("claimed_by", user.id)
+    .order("claimed_at", { ascending: true })
+    .limit(CLAIMED_DEVELOPER_LIMIT);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const attacker = attackerRes.data as Record<string, any> | null;
+  const attacker = pickClaimedDeveloper(attackerRes.data as Record<string, any>[] | null, user);
 
   if (!attacker || !attacker.claimed) {
     return NextResponse.json({ error: "Must claim building first" }, { status: 403 });
@@ -137,7 +133,7 @@ export async function POST(request: Request) {
       .eq("items.metadata->>type", "raid_boost"),
     admin
       .from("purchases")
-      .select("item_id, items!inner(metadata)")
+      .select("item_id, items!inner(name, metadata)")
       .eq("developer_id", attacker.id)
       .eq("status", "completed")
       .eq("items.metadata->>type", "raid_vehicle"),
@@ -159,23 +155,25 @@ export async function POST(request: Request) {
     };
   });
 
-  // Build available vehicles list (always includes default airplane)
-  const VEHICLE_META: Record<string, { name: string; emoji: string }> = {
-    airplane: { name: "Airplane", emoji: "✈️" },
-    raid_helicopter: { name: "Helicopter", emoji: "🚁" },
-    raid_drone: { name: "Stealth Drone", emoji: "🛸" },
-    raid_rocket: { name: "Rocket", emoji: "🚀" },
-  };
+  // Build available vehicles list from the catalog (data-driven): name/emoji
+  // come from the item row, so a new vehicle needs no code here. The default
+  // vehicle (id "airplane" = CRT Terminal) is the free built-in. Deduplicate by
+  // item_id so owning multiple copies of the same vehicle (repeat purchases)
+  // only renders one selectable card.
+  const ownedVehicleIds = new Set<string>();
+  const available_vehicles = [{ item_id: "airplane", name: "CRT Terminal", emoji: "📟" }];
+  for (const p of vehiclePurchases ?? []) {
+    if (ownedVehicleIds.has(p.item_id)) continue;
+    ownedVehicleIds.add(p.item_id);
+    const item = p.items as unknown as { name: string; metadata: { emoji?: string } };
+    available_vehicles.push({
+      item_id: p.item_id,
+      name: item.name,
+      emoji: item.metadata?.emoji ?? "🖥️",
+    });
+  }
 
-  const ownedVehicleIds = new Set((vehiclePurchases ?? []).map((p) => p.item_id));
-  const available_vehicles = [
-    { item_id: "airplane", name: "Airplane", emoji: "✈️" },
-    ...Array.from(ownedVehicleIds)
-      .filter((id) => VEHICLE_META[id])
-      .map((id) => ({ item_id: id, ...VEHICLE_META[id] })),
-  ];
-
-  // Use saved selection, fallback to airplane
+  // Use saved selection, fallback to the default vehicle (id "airplane")
   const savedLoadout = (raidLoadoutRow?.config as { vehicle?: string } | null) ?? {};
   let vehicle = savedLoadout.vehicle ?? "airplane";
   // Validate saved vehicle is still owned

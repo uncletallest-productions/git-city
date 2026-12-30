@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase-server";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { RAID_VEHICLE_ITEMS, RAID_TAG_ITEMS } from "@/lib/zones";
+import { CLAIMED_DEVELOPER_LIMIT, pickClaimedDeveloper } from "@/lib/auth-identity";
+import { RAID_TAG_ITEMS } from "@/lib/zones";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -21,16 +22,13 @@ export async function GET(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     }
-    const githubLogin = (
-      user.user_metadata.user_name ??
-      user.user_metadata.preferred_username ??
-      ""
-    ).toLowerCase();
-    const { data: dev } = await admin
+    const { data: devRows } = await admin
       .from("developers")
-      .select("id")
-      .eq("github_login", githubLogin)
-      .single();
+      .select("id, github_login")
+      .eq("claimed_by", user.id)
+      .order("claimed_at", { ascending: true })
+      .limit(CLAIMED_DEVELOPER_LIMIT);
+    const dev = pickClaimedDeveloper(devRows, user);
     if (dev) developerId = dev.id;
   }
 
@@ -50,6 +48,8 @@ export async function GET(request: Request) {
   return NextResponse.json({
     vehicle: config.vehicle ?? "airplane",
     tag: config.tag ?? "default",
+  }, {
+    headers: { "Cache-Control": "private, max-age=30" },
   });
 }
 
@@ -64,17 +64,14 @@ export async function POST(request: Request) {
   }
 
   const admin = getSupabaseAdmin();
-  const githubLogin = (
-    user.user_metadata.user_name ??
-    user.user_metadata.preferred_username ??
-    ""
-  ).toLowerCase();
 
-  const { data: dev } = await admin
+  const { data: devRows } = await admin
     .from("developers")
-    .select("id, claimed, claimed_by")
-    .eq("github_login", githubLogin)
-    .single();
+    .select("id, github_login, claimed, claimed_by")
+    .eq("claimed_by", user.id)
+    .order("claimed_at", { ascending: true })
+    .limit(CLAIMED_DEVELOPER_LIMIT);
+  const dev = pickClaimedDeveloper(devRows, user);
 
   if (!dev || !dev.claimed || dev.claimed_by !== user.id) {
     return NextResponse.json({ error: "Must own a claimed building" }, { status: 403 });
@@ -91,6 +88,13 @@ export async function POST(request: Request) {
     .eq("status", "completed");
 
   const ownedSet = new Set((purchases ?? []).map((p) => p.item_id));
+  // Data-driven vehicle ownership: any owned item whose metadata.type is
+  // 'raid_vehicle' qualifies — no hardcoded vehicle list to maintain.
+  const ownedVehicleSet = new Set(
+    (purchases ?? [])
+      .filter((p) => (p.items as unknown as { metadata?: { type?: string } })?.metadata?.type === "raid_vehicle")
+      .map((p) => p.item_id),
+  );
 
   // Build config from current + updates
   const { data: currentData } = await admin
@@ -110,7 +114,7 @@ export async function POST(request: Request) {
   if (vehicle !== undefined) {
     if (vehicle === "airplane") {
       config.vehicle = "airplane";
-    } else if (RAID_VEHICLE_ITEMS.includes(vehicle) && ownedSet.has(vehicle)) {
+    } else if (ownedVehicleSet.has(vehicle)) {
       config.vehicle = vehicle;
     } else {
       return NextResponse.json({ error: "Vehicle not owned or invalid" }, { status: 403 });
@@ -128,8 +132,8 @@ export async function POST(request: Request) {
     }
   }
 
-  // Upsert
-  await admin.from("developer_customizations").upsert(
+  // Upsert — surface write failures instead of reporting a false ok.
+  const { error: saveErr } = await admin.from("developer_customizations").upsert(
     {
       developer_id: dev.id,
       item_id: "raid_loadout",
@@ -138,6 +142,9 @@ export async function POST(request: Request) {
     },
     { onConflict: "developer_id,item_id" }
   );
+  if (saveErr) {
+    return NextResponse.json({ error: `Couldn't save raid loadout: ${saveErr.message}` }, { status: 500 });
+  }
 
   return NextResponse.json({ ok: true, vehicle: config.vehicle, tag: config.tag });
 }

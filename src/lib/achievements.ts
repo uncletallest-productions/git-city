@@ -1,5 +1,4 @@
 import { getSupabaseAdmin } from "./supabase";
-import { sendAchievementNotification } from "./notification-senders/achievement";
 import { xpForAchievementTier } from "./xp";
 
 // ─── Types ───────────────────────────────────────────────────
@@ -23,27 +22,7 @@ export interface DeveloperAchievement {
   seen: boolean;
 }
 
-export const TIER_COLORS: Record<string, string> = {
-  bronze: "#cd7f32",
-  silver: "#c0c0c0",
-  gold: "#ffd700",
-  diamond: "#b9f2ff",
-};
-
-export const TIER_EMOJI: Record<string, string> = {
-  bronze: "\u{1F7E4}", // brown circle
-  silver: "\u{26AA}",  // white circle
-  gold: "\u{1F7E1}",   // yellow circle
-  diamond: "\u{1F48E}", // gem
-};
-
-/** Numeric order for sorting tiers lowest → highest. */
-export const TIER_ORDER: Record<string, number> = {
-  bronze: 0,
-  silver: 1,
-  gold: 2,
-  diamond: 3,
-};
+export { TIER_COLORS, TIER_EMOJI, TIER_ORDER } from "./achievement-tiers";
 
 // ─── Core Logic ──────────────────────────────────────────────
 
@@ -200,21 +179,6 @@ export async function checkAchievements(
         })),
       },
     });
-  }
-
-  // Notify developer of gold/diamond achievements (fire-and-forget)
-  if (actorLogin) {
-    void (async () => {
-      try {
-        sendAchievementNotification(
-          developerId,
-          actorLogin,
-          newUnlocks.map((a) => ({ id: a.id, name: a.name, tier: a.tier })),
-        );
-      } catch (err: unknown) {
-        console.error("[achievements] notification failed", err);
-      }
-    })();
   }
 
   return newUnlocks.map((a) => a.id);
